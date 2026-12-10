@@ -23,14 +23,18 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use tauri::webview::PageLoadEvent;
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tokio::sync::mpsc::Receiver;
 
 use crate::net::Net;
 use crate::{now_secs, Atlas};
 
 const SECRET_NAME: &str = "AtlasForRhythia/rhythia-session";
 const CAPTURE_HOST: &str = "atlas-session.invalid";
+/// The player's sign-in window and the hidden one that renews a sign-in: never the same window, so a
+/// renewal cannot hand the player a page without the sign-in form or close it under them.
 const WINDOW: &str = "rhythia";
+const RENEW_WINDOW: &str = "rhythia-renew";
 const SITE: &str = "https://www.rhythia.com/";
 /// A token this close to its end counts as ended.
 const MARGIN_SECS: u64 = 60;
@@ -81,8 +85,6 @@ pub struct Status {
     pub reimagined_waiting: bool,
     /// The last renewal or check failed, and why (Settings shows it until a sign-in or check works).
     pub problem: Option<String>,
-    /// When Rhythia last accepted the sign-in (unix seconds, 0: not in this run).
-    pub checked: u64,
 }
 
 fn b64url(s: &str) -> Option<Vec<u8>> {
@@ -133,7 +135,6 @@ pub struct Account {
     reimagined_until: AtomicU64,
     renewing: tokio::sync::Mutex<()>,
     problem: Mutex<Option<String>>,
-    checked: AtomicU64,
 }
 
 impl Account {
@@ -148,7 +149,6 @@ impl Account {
             reimagined_until: AtomicU64::new(0),
             renewing: tokio::sync::Mutex::new(()),
             problem: Mutex::new(None),
-            checked: AtomicU64::new(0),
         }
     }
 
@@ -161,7 +161,6 @@ impl Account {
             via: *self.via.lock().unwrap(),
             reimagined_waiting: self.reimagined_until.load(Ordering::SeqCst) > now,
             problem: self.problem.lock().unwrap().clone().filter(|_| signed_in),
-            checked: self.checked.load(Ordering::SeqCst),
         }
     }
 
@@ -190,7 +189,6 @@ impl Account {
         *self.player.lock().unwrap() = Some(player.clone());
         *self.via.lock().unwrap() = via;
         *self.problem.lock().unwrap() = None;
-        self.checked.store(now, Ordering::SeqCst);
         let _ = crate::store::save(&self.file, &Kept { player: player.clone(), via });
         Ok(player)
     }
@@ -206,7 +204,6 @@ impl Account {
             let player = crate::rhythia::me(net, &token).await.map_err(|e| self.failed(&e))?;
             *self.player.lock().unwrap() = Some(player.clone());
             *self.problem.lock().unwrap() = None;
-            self.checked.store(now_secs(), Ordering::SeqCst);
             let via = *self.via.lock().unwrap();
             let _ = crate::store::save(&self.file, &Kept { player: player.clone(), via });
             Ok(player)
@@ -244,9 +241,9 @@ impl Account {
             }
             return Err(self.failed("Your Rhythia sign-in has ended. Open rhythia.com in your browser, then try again."));
         }
-        open_window(app, false).map_err(|e| self.failed(&e))?;
-        let got = wait_for_token(app, net, 30).await;
-        close_window(app);
+        let (_, rx) = open_window(app, false).map_err(|e| self.failed(&e))?;
+        let got = wait_for_token(app, net, RENEW_WINDOW, rx, 30).await;
+        close_window(app, RENEW_WINDOW);
         got.map_err(|_| self.failed(ended))?;
         self.current(now_secs()).ok_or_else(|| self.failed(ended))
     }
@@ -256,7 +253,6 @@ impl Account {
         *self.token.lock().unwrap() = None;
         *self.player.lock().unwrap() = None;
         *self.problem.lock().unwrap() = None;
-        self.checked.store(0, Ordering::SeqCst);
         let _ = std::fs::remove_file(&self.file);
     }
 
@@ -299,36 +295,29 @@ static PAGE_LOADED: AtomicBool = AtomicBool::new(false);
 /// before it says so in Settings.
 const LOAD_SECS: u64 = 20;
 
-/// The Rhythia window: www.rhythia.com with its own browser profile and no access to Atlas (no
-/// capability names it). Only https pages open in it; the token comes on a navigation to
-/// `atlas-session.invalid`, which is cancelled before anything is sent.
-pub fn open_window(app: &AppHandle, visible: bool) -> Result<(), String> {
-    if let Some(w) = app.get_webview_window(WINDOW) {
-        if visible {
-            let _ = w.show();
-            let _ = w.set_focus();
-        }
-        return Ok(());
-    }
+/// A Rhythia window: www.rhythia.com with its own browser profile and no access to Atlas (no
+/// capability names it), the visible sign-in window or the hidden renewal one. Only https pages open in
+/// it; the token comes on a navigation to `atlas-session.invalid`, which is cancelled before anything is
+/// sent, and only to this window's own receiver.
+fn open_window(app: &AppHandle, visible: bool) -> Result<(WebviewWindow, Receiver<String>), String> {
     let data = web_profile(app)?;
-    let state = app.state::<Atlas>();
-    let tx = state.account_tx.clone();
-    let mut builder = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::External(SITE.parse().expect("a fixed address")));
+    let (tx, rx) = tokio::sync::mpsc::channel(4);
+    let label = if visible { WINDOW } else { RENEW_WINDOW };
+    let mut builder = WebviewWindowBuilder::new(app, label, WebviewUrl::External(SITE.parse().expect("a fixed address")));
     if visible {
-        builder = builder.initialization_script(OPEN_FORM);
+        PAGE_LOADED.store(false, Ordering::SeqCst);
+        builder = builder.initialization_script(OPEN_FORM).on_page_load(|_, page| {
+            if page.event() == PageLoadEvent::Finished {
+                PAGE_LOADED.store(true, Ordering::SeqCst);
+            }
+        });
     }
-    PAGE_LOADED.store(false, Ordering::SeqCst);
-    builder
+    let window = builder
         .title("Sign in to Rhythia")
         .center()
         .inner_size(520.0, 760.0)
         .visible(visible)
         .data_directory(data)
-        .on_page_load(|_, page| {
-            if page.event() == PageLoadEvent::Finished {
-                PAGE_LOADED.store(true, Ordering::SeqCst);
-            }
-        })
         .on_navigation(move |url| {
             if url.host_str() == Some(CAPTURE_HOST) {
                 if let Some(token) = url.fragment().and_then(urlencoding_decode) {
@@ -340,7 +329,7 @@ pub fn open_window(app: &AppHandle, visible: bool) -> Result<(), String> {
         })
         .build()
         .map_err(|e| format!("The Rhythia window did not open: {e}"))?;
-    Ok(())
+    Ok((window, rx))
 }
 
 /// The map preview window: Rhythia's own map page (`/maps/<id>`) with everything but its "Map preview"
@@ -373,8 +362,8 @@ pub fn open_preview(app: &AppHandle, id: i64) -> Result<(), String> {
     Ok(())
 }
 
-fn close_window(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window(WINDOW) {
+fn close_window(app: &AppHandle, label: &str) {
+    if let Some(w) = app.get_webview_window(label) {
         let _ = w.close();
     }
 }
@@ -399,14 +388,12 @@ fn urlencoding_decode(s: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// Asks the open Rhythia window for its session every second until a token that lasts and that Rhythia
+/// Asks a Rhythia window for its session every second until a token that lasts and that Rhythia
 /// accepts arrives, the window is closed or `secs` pass.
-async fn wait_for_token(app: &AppHandle, net: &Net, secs: u64) -> Result<crate::account::Player, String> {
+async fn wait_for_token(app: &AppHandle, net: &Net, label: &str, mut rx: Receiver<String>, secs: u64) -> Result<Player, String> {
     let state = app.state::<Atlas>();
-    let mut rx = state.account_rx.lock().await;
-    while rx.try_recv().is_ok() {}
     for _ in 0..secs {
-        let Some(w) = app.get_webview_window(WINDOW) else { return Err("closed".into()) };
+        let Some(w) = app.get_webview_window(label) else { return Err("closed".into()) };
         let _ = w.eval(READ_SESSION);
         if let Ok(Some(token)) = tokio::time::timeout(Duration::from_secs(1), rx.recv()).await {
             if let Ok(player) = state.account.sign_in(net, &token, now_secs(), Via::Window).await {
@@ -420,10 +407,19 @@ async fn wait_for_token(app: &AppHandle, net: &Net, secs: u64) -> Result<crate::
 /// "Sign in to Rhythia": the visible window, waited on for up to ten minutes; it closes once signed in.
 /// `account-changed` follows a sign-in, `account-window-closed` a window closed (or given up) without one.
 pub async fn sign_in_with_window(app: AppHandle) {
-    if let Err(e) = open_window(&app, true) {
-        let _ = app.emit("account-window-closed", e);
+    // Already open ("Show the window"): the wait that opened it goes on.
+    if let Some(w) = app.get_webview_window(WINDOW) {
+        let _ = w.show();
+        let _ = w.set_focus();
         return;
     }
+    let rx = match open_window(&app, true) {
+        Ok((_, rx)) => rx,
+        Err(e) => {
+            let _ = app.emit("account-window-closed", e);
+            return;
+        }
+    };
     // A window that shows no page: loaded again once, then Settings says so (`account-window-stuck`).
     let watch = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -436,24 +432,24 @@ pub async fn sign_in_with_window(app: AppHandle) {
         }
     });
     let state = app.state::<Atlas>();
-    if wait_for_token(&app, &state.net, 600).await.is_ok() {
-        close_window(&app);
+    let signed_in = wait_for_token(&app, &state.net, WINDOW, rx, 600).await.is_ok();
+    close_window(&app, WINDOW);
+    if signed_in {
         let _ = app.emit("account-changed", ());
     } else {
-        close_window(&app);
         let _ = app.emit("account-window-closed", "");
     }
 }
 
-/// Signs out: forgets the token and clears the Rhythia window's own browser profile.
+/// Signs out: forgets the token and clears the browser profile of the Rhythia windows, through the hidden
+/// one (a renewal still running ends with it).
 pub async fn sign_out(app: &AppHandle) {
     let state = app.state::<Atlas>();
     state.account.sign_out();
-    if open_window(app, false).is_ok() {
-        if let Some(w) = app.get_webview_window(WINDOW) {
-            let _ = w.clear_all_browsing_data();
-        }
-        close_window(app);
+    let hidden = app.get_webview_window(RENEW_WINDOW).or_else(|| open_window(app, false).ok().map(|(w, _)| w));
+    if let Some(w) = hidden {
+        let _ = w.clear_all_browsing_data();
+        let _ = w.close();
     }
     let _ = app.emit("account-changed", ());
 }
@@ -479,7 +475,7 @@ mod tests {
     }
 
     fn blank() -> Account {
-        Account { file: std::env::temp_dir().join("atlas-account-test.json"), via: Mutex::new(Via::Window), token: Mutex::new(None), player: Mutex::new(None), reimagined_until: AtomicU64::new(0), renewing: tokio::sync::Mutex::new(()), problem: Mutex::new(None), checked: AtomicU64::new(0) }
+        Account { file: std::env::temp_dir().join("atlas-account-test.json"), via: Mutex::new(Via::Window), token: Mutex::new(None), player: Mutex::new(None), reimagined_until: AtomicU64::new(0), renewing: tokio::sync::Mutex::new(()), problem: Mutex::new(None) }
     }
 
     #[test]

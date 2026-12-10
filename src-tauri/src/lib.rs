@@ -49,10 +49,8 @@ pub struct Atlas {
     bridge: bridge::Bridge,
     /// A link that arrived before the window could listen (Atlas started by the link).
     pending_link: Mutex<Option<atlas_link::AtlasLink>>,
-    /// The player's Rhythia sign-in, and the session tokens the Rhythia window hands over.
+    /// The player's Rhythia sign-in.
     account: account::Account,
-    account_tx: tokio::sync::mpsc::Sender<String>,
-    account_rx: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<String>>,
     /// A newer Atlas found on GitHub (updates.rs).
     updates: updates::Updates,
     /// Songs of maps the game does not have (songs.rs).
@@ -1020,7 +1018,6 @@ pub fn run() {
             // Answers per map from versions before the list of map types (vps.rs); nothing reads them now.
             let _ = std::fs::remove_file(data.join("kinds.json"));
             game::choose(store::load::<GameChoice>(&data.join("game.json")).and_then(|c| c.dir));
-            let (account_tx, account_rx) = tokio::sync::mpsc::channel(4);
             app.manage(Atlas {
                 net: net::Net::new()?,
                 quota: quota::Quota::load(data.join("limits.json")),
@@ -1038,8 +1035,6 @@ pub fn run() {
                 bridge: bridge::Bridge::load(data.join("bridge.json")),
                 pending_link: Mutex::new(None),
                 account: account::Account::load(data.join("account.json")),
-                account_tx,
-                account_rx: tokio::sync::Mutex::new(account_rx),
                 updates: updates::Updates::default(),
                 previews: songs::Previews::new(app.path().app_cache_dir()?.join("previews")),
                 near: near::Near::default(),

@@ -4,9 +4,14 @@ Each version: `## version · title · YYYY-MM-DD` (the next one: `## Next · tit
 
 ## 0.13.11 · Sign-in · 2026-12-10
 
+### Changed
+
+- Account: Less text in Settings → Account.
+
 ### Fixed
 
 - Sign-in: Signing in to Rhythia with a login and password now works.
+- Sign in again: No longer opens an empty window that closes by itself.
 
 ## 0.13.10 · Changelog · 2026-11-27
 

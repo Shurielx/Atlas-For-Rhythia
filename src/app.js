@@ -2385,7 +2385,7 @@ const STAGE = 'alpha';
 // TERMS_TEXT start (made by npm run terms from TERMS.md, PRIVACY.md and CHANGELOG.md; do not edit here)
 const TERMS_VERSION = "November 22, 2026";
 const TERMS_TEXT = [ [ "h1", "Terms of use" ], [ "p", "Atlas is a free app by Shuriel for managing your Rhythia maps, scores and collections. It is not made by the Rhythia team. Contact: contact@shuriel.com." ], [ "h2", "Using Atlas" ], [ "p", "Your account follows Rhythia's rules. Atlas never touches the game program or your login file. It changes the game's files only when you ask, with the game closed." ], [ "p", "What you download, delete or change with Atlas is up to you. Keep your own backups." ], [ "h2", "Limits" ], [ "p", "Atlas downloads at most 3000 maps a day and sends at most 10 requests a second to Rhythia. Song previews of maps you don't have are limited to 300 a day." ], [ "p", "Atlas is open source (GPL-3.0). If you run a changed copy, for example one without these limits, it is at your own risk and you get no help; Rhythia or Shuriel's server can block your account or address. Shuriel's server and the Atlas name and logo are only for the official Atlas." ], [ "h2", "Signing in" ], [ "p", "Signing in is optional. Atlas never asks for or keeps your password." ], [ "h2", "No warranty" ], [ "p", "Atlas is an alpha: an early version with rough edges. It comes as it is. It can have bugs and wrong data, and features can change or stop. Shuriel is not liable for any damage or loss from using Atlas, such as lost data or actions Rhythia takes on your account, as far as the law allows." ], [ "h1", "Privacy" ], [ "p", "Atlas has no ads, no tracking and no accounts of its own. Nothing about you is sold or shared. Questions: contact@shuriel.com." ], [ "h2", "On your computer" ], [ "p", "Your library, collections, copies and settings stay on your computer. If you sign in to Rhythia, the sign-in is kept in the Windows password store." ], [ "h2", "What goes out" ], [ "ul", [ "**Rhythia:** maps, collections and your sign-in, as on the website.", "**Shuriel's server:** once a day, a random key and the version of the map types list. For Played near your rank, Near your rank and Your types, your public Rhythia player number; it answers with totals of players ranked near you, never their names. For At which speed and For you, the same number and the Rhythia number, stars and notes of the maps on screen; it answers from your public Rhythia top scores. It sees your IP address to keep its limits and block misuse; its logs keep only part of it.", "**GitHub:** once an hour, whether a new version is out." ] ], [ "p", "Reimagined and Atlas talk only on your computer." ], [ "h2", "Removing it" ], [ "p", "In Settings → Data, press Uninstall Atlas and leave **Also delete my Atlas data** ticked: Atlas, its data and your Rhythia sign-in are removed. From Windows Settings → Apps, tick **Delete the application data** for the same." ] ];
-const CHANGELOG = [ { "version": "0.13.11", "title": "Sign-in", "date": "2026-12-10", "sections": [ { "cat": "fixed", "items": [ { "title": "Sign-in", "body": "Signing in to Rhythia with a login and password now works." } ] } ] }, { "version": "0.13.10", "title": "Changelog", "date": "2026-11-27", "sections": [ { "cat": "added", "items": [ { "title": "Changelog", "body": "Settings has a Changelog with every version since the first public one." } ] }, { "cat": "changed", "items": [ { "title": "Names", "body": "\"Save to Rhythia\" is now \"Copy to rhythia.com\", and \"Show in game\" is now \"Copy to game\"." }, { "title": "Picking maps", "body": "The box at the top of a list ticks the whole page at once." }, { "title": "Rhythia collections", "body": "Adding maps or removing them names the collection while it works." }, { "title": "Types", "body": "The type legend under collections lines up, and Quantum has its own mark." } ] }, { "cat": "fixed", "items": [ { "title": "Create", "body": "Create with no name now tells you to give the collection one." } ] } ] }, { "version": "0.13.9", "title": "Sign-in window", "date": "2026-11-26", "sections": [ { "cat": "fixed", "items": [ { "title": "Sign-in window", "body": "The Rhythia sign-in window no longer stays empty for some players." }, { "title": "Still empty", "body": "Atlas loads it again, and Settings → Account offers Sign in with Reimagined." } ] } ] }, { "version": "0.13.8", "title": "Try at", "date": "2026-11-23", "sections": [ { "cat": "changed", "items": [ { "title": "Try at", "body": "Counts all your tries of a map in the game, not only your passes, so it suggests speeds you are likely to pass." } ] } ] }, { "version": "0.13.7", "title": "RP gain", "date": "2026-11-23", "sections": [ { "cat": "changed", "items": [ { "title": "Worth another go", "body": "Gain shows how much your Rhythia RP would grow, not the map's RP." } ] }, { "cat": "fixed", "items": [ { "title": "Worth another go", "body": "The table fits smaller windows." } ] } ] }, { "version": "0.13.6", "title": "Map types", "date": "2026-11-23", "sections": [ { "cat": "added", "items": [ { "title": "Type filter", "body": "Catalog → All maps and Library can show only one type: Jump, Stream, Tech, Varied or Quantum." }, { "title": "Worth another go", "body": "Can be sorted, and has a Gain column." } ] } ] }, { "version": "0.13.5", "title": "First public alpha", "date": "2026-11-23", "sections": [ { "cat": "added", "items": [ { "title": "Atlas", "body": "The first public alpha." }, { "title": "Uninstall", "body": "Settings → Data can uninstall Atlas, with or without your Atlas data." } ] }, { "cat": "changed", "items": [ { "title": "Account", "body": "Settings → Account shows plainly whether you are signed in to Rhythia and whether Reimagined is connected." } ] } ] } ];
+const CHANGELOG = [ { "version": "0.13.11", "title": "Sign-in", "date": "2026-12-10", "sections": [ { "cat": "changed", "items": [ { "title": "Account", "body": "Less text in Settings → Account." } ] }, { "cat": "fixed", "items": [ { "title": "Sign-in", "body": "Signing in to Rhythia with a login and password now works." }, { "title": "Sign in again", "body": "No longer opens an empty window that closes by itself." } ] } ] }, { "version": "0.13.10", "title": "Changelog", "date": "2026-11-27", "sections": [ { "cat": "added", "items": [ { "title": "Changelog", "body": "Settings has a Changelog with every version since the first public one." } ] }, { "cat": "changed", "items": [ { "title": "Names", "body": "\"Save to Rhythia\" is now \"Copy to rhythia.com\", and \"Show in game\" is now \"Copy to game\"." }, { "title": "Picking maps", "body": "The box at the top of a list ticks the whole page at once." }, { "title": "Rhythia collections", "body": "Adding maps or removing them names the collection while it works." }, { "title": "Types", "body": "The type legend under collections lines up, and Quantum has its own mark." } ] }, { "cat": "fixed", "items": [ { "title": "Create", "body": "Create with no name now tells you to give the collection one." } ] } ] }, { "version": "0.13.9", "title": "Sign-in window", "date": "2026-11-26", "sections": [ { "cat": "fixed", "items": [ { "title": "Sign-in window", "body": "The Rhythia sign-in window no longer stays empty for some players." }, { "title": "Still empty", "body": "Atlas loads it again, and Settings → Account offers Sign in with Reimagined." } ] } ] }, { "version": "0.13.8", "title": "Try at", "date": "2026-11-23", "sections": [ { "cat": "changed", "items": [ { "title": "Try at", "body": "Counts all your tries of a map in the game, not only your passes, so it suggests speeds you are likely to pass." } ] } ] }, { "version": "0.13.7", "title": "RP gain", "date": "2026-11-23", "sections": [ { "cat": "changed", "items": [ { "title": "Worth another go", "body": "Gain shows how much your Rhythia RP would grow, not the map's RP." } ] }, { "cat": "fixed", "items": [ { "title": "Worth another go", "body": "The table fits smaller windows." } ] } ] }, { "version": "0.13.6", "title": "Map types", "date": "2026-11-23", "sections": [ { "cat": "added", "items": [ { "title": "Type filter", "body": "Catalog → All maps and Library can show only one type: Jump, Stream, Tech, Varied or Quantum." }, { "title": "Worth another go", "body": "Can be sorted, and has a Gain column." } ] } ] }, { "version": "0.13.5", "title": "First public alpha", "date": "2026-11-23", "sections": [ { "cat": "added", "items": [ { "title": "Atlas", "body": "The first public alpha." }, { "title": "Uninstall", "body": "Settings → Data can uninstall Atlas, with or without your Atlas data." } ] }, { "cat": "changed", "items": [ { "title": "Account", "body": "Settings → Account shows plainly whether you are signed in to Rhythia and whether Reimagined is connected." } ] } ] } ];
 // TERMS_TEXT end
 
 // Terms and privacy: the text of TERMS.md and PRIVACY.md (tools/terms.mjs). **bold** shows as bold.
@@ -2464,7 +2464,7 @@ function bridgeState(b = bridge) {
   if (!b.port) return { key: 'port', short: 'Error', title: 'Atlas can’t accept connections', tone: 'bad' };
   if (on) return { key: 'on', short: 'Connected', title: `Connected to ${on.browser}`, tone: 'ok', browser: on.browser };
   if (b.asking) return { key: 'asking', short: 'Pairing', title: `${b.asking.browser} wants to connect` };
-  if (list.length) return { key: 'waiting', short: 'Not connected', title: 'Not connected right now', browsers: list.map(p => p.browser) };
+  if (list.length) return { key: 'waiting', short: 'Not connected', title: 'Not connected right now' };
   return { key: 'none', short: 'Not set up', title: 'Not set up' };
 }
 
@@ -2514,7 +2514,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // Settings → Rhythia: the player's Rhythia sign-in (account.rs). Atlas never sees a password; the token
 // stays in the Windows password store and goes only to Rhythia.
-let account = null; // { player, signedIn, expired, via, reimaginedWaiting, problem, checked }
+let account = null; // { player, signedIn, expired, via, reimaginedWaiting, problem }
 let onAccount = null;
 let signingIn = false; // the Rhythia window is open for a sign-in
 let signInStuck = false; // that window has shown no page for a while (account.rs, account-window-stuck)
@@ -2544,16 +2544,15 @@ async function signInReimagined() {
 function accountPanel() {
   const box = h('div');
   let checking = false;
-  let note = null; // the last check: { text, bad }
+  let failed = null; // why the last check failed
   async function check() {
     checking = true;
-    note = null;
+    failed = null;
     draw();
     try {
       account = await invoke('account_check');
-      note = { text: 'Rhythia confirmed it just now.' };
     } catch (e) {
-      note = { text: String(e), bad: true };
+      failed = String(e);
       await loadAccount();
     }
     checking = false;
@@ -2566,38 +2565,30 @@ function accountPanel() {
   };
   const signOut = button('Sign out', async () => {
     await invoke('rhythia_sign_out');
-    note = null;
+    failed = null;
     await loadAccount();
-    toast('Signed out of Rhythia in Atlas.');
   }, 'btn ghost mini');
   function draw() {
     const a = account || {};
     const reimagined = bridgeState().key === 'on';
     const viaReimagined = button('Sign in with Reimagined', signInReimagined, 'btn ghost mini');
-    if (!reimagined) {
-      viaReimagined.disabled = true;
-      viaReimagined.title = 'Reimagined is not connected right now (see below).';
-    }
+    viaReimagined.disabled = !reimagined;
     if (a.signedIn) signingIn = false;
     const ended = a.signedIn && (a.problem || rhythiaState().ended);
     const state = !account ? stateBox('Checking…', '', '')
-      : signingIn && signInStuck ? stateBox('The Rhythia window stays empty', 'bad', 'Rhythia\'s page did not load in it. Check that rhythia.com opens in your browser, then close the window and try again. You can also sign in with Reimagined.',
+      : signingIn && signInStuck ? stateBox('The Rhythia window stays empty', 'bad', 'Check that rhythia.com opens in your browser.',
         button('Show the window', signInWindow, 'btn mini'), viaReimagined)
-      : signingIn ? stateBox('Waiting for you to sign in', '', 'Sign in in the Rhythia window, as on rhythia.com. It closes by itself once you are in.',
+      : signingIn ? stateBox('Waiting for you to sign in', '', '',
         button('Show the window', signInWindow, 'btn mini'))
-      : a.reimaginedWaiting && !a.signedIn ? stateBox('Waiting for Reimagined', '', 'Allow it in your browser. Reimagined takes the sign-in of a rhythia.com tab where you are signed in.',
+      : a.reimaginedWaiting && !a.signedIn ? stateBox('Waiting for Reimagined', '', 'Allow it in your browser.',
         button('Sign in to Rhythia instead', signInWindow, 'btn ghost mini'))
-      : !a.signedIn ? stateBox('Not signed in', '', 'Sign in to save collections to Rhythia and change your own collections there. Atlas never sees your password.',
+      : !a.signedIn ? stateBox('Not signed in', '', '',
         button('Sign in to Rhythia', signInWindow, 'btn mini'), viaReimagined)
       : ended ? stateBox('Sign-in needs renewing', 'bad', (a.problem || rhythiaState().text).replace(' (Settings → Account)', ''),
         checkButton('Try again'), button('Sign in again', signInWindow, 'btn ghost mini'), a.via === 'reimagined' && reimagined && viaReimagined, signOut)
-      : stateBox(a.player ? `Signed in as ${a.player.name}` : 'Signed in', 'ok',
-        (a.via === 'reimagined'
-          ? 'Signed in with Reimagined. Atlas renews the sign-in through it, so it needs your browser connected now and then.'
-          : 'Signed in with the Rhythia window. Atlas renews the sign-in by itself.')
-          + (a.checked ? ` Last confirmed by Rhythia at ${ago(a.checked)}.` : ''),
+      : stateBox(a.player ? `Signed in as ${a.player.name}` : 'Signed in', 'ok', '',
         checkButton('Check now'), signOut);
-    if (note && !checking) state.append(h('p', { class: (note.bad ? 'err' : 'dim') + ' small' }, note.text));
+    if (failed && !checking) state.append(h('p', { class: 'err small' }, failed));
     fill(box, h('h2', { class: 'sec' }, 'Rhythia account'), state);
   }
   draw();
@@ -2609,40 +2600,33 @@ function accountPanel() {
 function bridgePanel() {
   const box = h('div');
   let checking = false;
-  let note = null; // after Refresh connection: { text, bad }
+  let failed = false; // Refresh connection waited and the browser did not connect
   // Atlas can only check its side and wait: Reimagined connects by itself (every 20 seconds while the browser
   // is awake, and whenever a rhythia.com tab opens), and nothing here can open or wake the browser.
   async function refresh() {
     checking = true;
-    note = null;
+    failed = false;
     draw();
     const s = await invoke('bridge_check').catch(() => null);
     if (s) drawBridge(s);
     for (let i = 0; i < 25 && bridgeState().key === 'waiting'; i++) await sleep(1000);
     checking = false;
-    const key = bridgeState().key;
-    note = key === 'on' ? { text: 'Connected.' }
-      : key === 'waiting' ? { text: 'Your browser did not connect. Open it with a rhythia.com tab, then wait a moment or refresh again.', bad: true }
-      : key === 'port' ? { text: 'The ports are still taken by another program. Close it or restart the computer.', bad: true }
-      : null;
+    failed = bridgeState().key === 'waiting';
     draw();
   }
   function draw() {
     const list = bridge?.paired || [];
     const log = bridge?.log || [];
     const st = bridgeState();
-    const refreshButton = button(checking ? 'Checking… up to 25 s' : 'Refresh connection', refresh, 'btn mini');
+    const refreshButton = button(checking ? 'Checking…' : 'Refresh connection', refresh, 'btn mini');
     refreshButton.disabled = checking;
     const text = {
-      start: '',
-      port: 'Another program uses the ports Atlas listens on (47231 to 47233). Refresh connection tries again.',
-      on: 'Install in Atlas, your scores from the game and Atlas collections work on rhythia.com now.',
-      asking: 'Compare the code with the one in Reimagined and answer in Atlas.',
-      waiting: `Atlas is paired with Reimagined in ${(st.browsers || []).join(' and ')}, but it is not connected now. Reimagined connects by itself while the browser is open. Atlas can’t open the browser for you.`,
-      none: 'Pair once: in the Reimagined popup, Features → Extras → Atlas → Connect, then allow it here.',
+      port: 'Close other programs or restart the computer.',
+      asking: 'Compare the code with the one in Reimagined.',
+      none: 'In Reimagined: Features → Extras → Atlas → Connect.',
     }[st.key];
     const state = stateBox(st.title, st.tone, text, st.key !== 'none' && st.key !== 'start' && refreshButton);
-    if (note && !checking) state.append(h('p', { class: (note.bad ? 'err' : 'dim') + ' small' }, note.text));
+    if (failed && !checking) state.append(h('p', { class: 'err small' }, 'Open your browser with a rhythia.com tab.'));
     fill(box,
       h('h2', { class: 'sec' }, 'Reimagined in your browser'),
       state,
@@ -2650,8 +2634,7 @@ function bridgePanel() {
         h('span', {}, p.browser),
         h('span', { class: 'set-r' },
           h('span', { class: 'dim small' }, [p.version && `Reimagined ${p.version}`, p.connected ? 'connected now' : `last connected ${ago(p.lastSeen)}`].filter(Boolean).join(' · ')),
-          h('button', { class: 'mini', type: 'button', title: 'Forget this browser. To use it again, press Connect in Reimagined.', onclick: () => invoke('bridge_forget', { id: p.id }) }, 'Remove')))),
-      h('p', { class: 'dim small hint' }, 'For the Reimagined features, keep your browser open with the Reimagined extension (1.6.0 or newer) and a rhythia.com tab.'),
+          h('button', { class: 'mini', type: 'button', onclick: () => invoke('bridge_forget', { id: p.id }) }, 'Remove')))),
       log.length > 0 && h('details', { class: 'log' }, h('summary', { class: 'small dim' }, 'What happened lately'),
         h('ul', { class: 'small dim' }, log.map(l => h('li', {}, h('span', { class: 'mono' }, ago(l.at)), ' ', l.text)))));
   }

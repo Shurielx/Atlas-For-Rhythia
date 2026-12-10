@@ -2,6 +2,12 @@
 
 Each version: `## version · title · YYYY-MM-DD` (the next one: `## Next · title`), then `### Added`, `### Changed` or `### Fixed`, each change as `- Title: what changed`. After a change, run `npm run terms`.
 
+## 0.13.11 · Sign-in · 2026-12-10
+
+### Fixed
+
+- Sign-in: Signing in to Rhythia with a login and password now works.
+
 ## 0.13.10 · Changelog · 2026-11-27
 
 ### Added

@@ -7,11 +7,13 @@
 //!   for it in Atlas within the last two minutes and agreed in the browser.
 //!
 //! Either way the token is checked with Rhythia (`getProfile` answers the signed-in player), kept in the
-//! Windows password store (secret.rs) and sent only to production.rhythia.com. Rhythia's token lasts about
-//! an hour, so Atlas renews it the way the player signed in: the Rhythia window opened hidden for a moment
-//! (the website renews its own session), or Reimagined asked again (it reads the browser's sign-in). Who is
-//! signed in and which way (no token) is kept in `account.json`, so a restart or an update shows the player
-//! signed in while the token is renewed.
+//! Windows password store (secret.rs) and sent only to production.rhythia.com. A Discord sign-in is a JWT
+//! that lasts about an hour, so Atlas renews it the way the player signed in: the Rhythia window opened
+//! hidden for a moment (the website renews its own session), or Reimagined asked again (it reads the
+//! browser's sign-in). A sign-in with a Rhythia login and password is Rhythia's own session with no end in
+//! it: it lasts until Rhythia stops accepting it, and Settings then asks to sign in again. Who is signed in
+//! and which way (no token) is kept in `account.json`, so a restart or an update shows the player signed in
+//! while the token is renewed.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -105,8 +107,13 @@ fn b64url(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// A token worth asking Rhythia about, of any shape: a sign-in with a login and password need not be a JWT.
+fn usable(token: &str) -> bool {
+    (10..=2560).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_graphic())
+}
+
 /// When a session token (a JWT) ends, in unix seconds, if it looks like one at all.
-pub fn expires_at(token: &str) -> Option<u64> {
+fn expires_at(token: &str) -> Option<u64> {
     if !(40..=2560).contains(&token.len()) {
         return None;
     }
@@ -131,7 +138,7 @@ pub struct Account {
 
 impl Account {
     pub fn load(file: PathBuf) -> Self {
-        let token = crate::secret::load(SECRET_NAME).filter(|t| expires_at(t).is_some());
+        let token = crate::secret::load(SECRET_NAME).filter(|t| usable(t));
         let kept = token.as_ref().and_then(|_| crate::store::load::<Kept>(&file));
         Account {
             token: Mutex::new(token),
@@ -163,14 +170,17 @@ impl Account {
         why.to_string()
     }
 
-    /// The kept token while it lasts.
+    /// The kept token while it lasts (one with no end in it lasts until Rhythia refuses it).
     fn current(&self, now: u64) -> Option<String> {
-        self.token.lock().unwrap().clone().filter(|t| expires_at(t).is_some_and(|e| e > now + MARGIN_SECS))
+        self.token.lock().unwrap().clone().filter(|t| expires_at(t).is_none_or(|e| e > now + MARGIN_SECS))
     }
 
     /// Checks a token with Rhythia and keeps it; the player it belongs to.
     pub async fn sign_in(&self, net: &Net, token: &str, now: u64, via: Via) -> Result<Player, String> {
-        if !expires_at(token).is_some_and(|e| e > now + MARGIN_SECS) {
+        if !usable(token) {
+            return Err("Rhythia did not accept that sign-in.".into());
+        }
+        if expires_at(token).is_some_and(|e| e <= now + MARGIN_SECS) {
             return Err("That Rhythia sign-in has ended. Sign in again.".into());
         }
         let player = crate::rhythia::me(net, token).await?;
@@ -193,7 +203,7 @@ impl Account {
         }
         let done = async {
             let token = self.fresh_token(app, net).await?;
-            let player = crate::rhythia::me(net, &token).await.map_err(|e| self.failed(&format!("Rhythia did not answer the check: {e}")))?;
+            let player = crate::rhythia::me(net, &token).await.map_err(|e| self.failed(&e))?;
             *self.player.lock().unwrap() = Some(player.clone());
             *self.problem.lock().unwrap() = None;
             self.checked.store(now_secs(), Ordering::SeqCst);
@@ -468,12 +478,29 @@ mod tests {
         format!("{}.{}.{}", enc(r#"{"alg":"HS256"}"#), enc(&format!(r#"{{"sub":"x","exp":{exp}}}"#)), "c2lnbmF0dXJlc2lnbmF0dXJl")
     }
 
+    fn blank() -> Account {
+        Account { file: std::env::temp_dir().join("atlas-account-test.json"), via: Mutex::new(Via::Window), token: Mutex::new(None), player: Mutex::new(None), reimagined_until: AtomicU64::new(0), renewing: tokio::sync::Mutex::new(()), problem: Mutex::new(None), checked: AtomicU64::new(0) }
+    }
+
     #[test]
     fn reads_when_a_token_ends() {
         assert_eq!(expires_at(&jwt(1_800_000_000)), Some(1_800_000_000));
         assert_eq!(expires_at("not.a.token"), None);
         assert_eq!(expires_at(&"a".repeat(3000)), None);
         assert_eq!(expires_at("eyJh.e30.sig-but-too-short"), None);
+    }
+
+    #[test]
+    fn keeps_a_session_with_no_end_in_it() {
+        let a = blank();
+        let own = "0123456789abcdef0123456789abcdef";
+        assert!(usable(own) && usable(&jwt(1_800_000_000)));
+        assert!(!usable("short") && !usable("has space inside it") && !usable(&"a".repeat(3000)));
+        *a.token.lock().unwrap() = Some(own.into());
+        assert_eq!(a.current(1_900_000_000).as_deref(), Some(own), "lasts until Rhythia refuses it");
+        *a.token.lock().unwrap() = Some(jwt(1_800_000_000));
+        assert!(a.current(1_800_000_000).is_none(), "a JWT ends at its exp");
+        assert!(a.current(1_700_000_000).is_some());
     }
 
     #[test]
@@ -484,7 +511,7 @@ mod tests {
 
     #[test]
     fn reimagined_waits_only_after_a_click_and_only_once() {
-        let a = Account { file: std::env::temp_dir().join("atlas-account-test.json"), via: Mutex::new(Via::Window), token: Mutex::new(None), player: Mutex::new(None), reimagined_until: AtomicU64::new(0), renewing: tokio::sync::Mutex::new(()), problem: Mutex::new(None), checked: AtomicU64::new(0) };
+        let a = blank();
         assert!(!a.take_reimagined(100));
         a.wait_for_reimagined(100);
         assert!(a.status(150).reimagined_waiting);

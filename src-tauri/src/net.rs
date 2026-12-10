@@ -350,7 +350,7 @@ const VPS_FORBIDDEN_FIELDS: [&str; 10] =
 const VPS_MAX_STRING: usize = 64;
 
 /// The VPS gets only short, known values: no field names from the list above, no string longer
-/// than a map hash and nothing shaped like a JWT (Rhythia's session is one). Requests are typed
+/// than a map hash and nothing shaped like a JWT (a Discord sign-in to Rhythia is one). Requests are typed
 /// structs already; this is the second lock in case a future change gets it wrong.
 pub fn vps_body_ok(body: &Value) -> Result<(), String> {
     match body {

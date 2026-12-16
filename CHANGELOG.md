@@ -2,6 +2,29 @@
 
 Each version: `## version · title · YYYY-MM-DD` (the next one: `## Next · title`), then `### Added`, `### Changed` or `### Fixed`, each change as `- Title: what changed`. After a change, run `npm run terms`.
 
+## 1.0.0 · Out of alpha · 2026-12-16
+
+### Added
+
+- Reimagined: In game on a map page puts the new Atlas collection in the game, and installs the map if you don't have it.
+- Collections: In game next to Create puts the new collection in the game, and maps added to a collection in the game are installed if you don't have them.
+
+### Changed
+
+- Reimagined: Connecting asks you to type the code Atlas shows in Reimagined. Connect again once after updating; Reimagined needs version 1.8.1 or newer.
+- Look: Pages, tabs, questions and notes come in and go out smoothly, and Your game has clearer sections.
+- Settings: Choices line up in one column.
+- Terms: Atlas is no longer called an alpha. Atlas asks you to accept the Terms once more.
+
+### Fixed
+
+- Near your rank: Your places from Reimagined now reach Atlas, older maps included, instead of dropping the link.
+- Download as collection: Maps still downloading are no longer left out of the collection in the game.
+- Library: The map table fits the window, Last played included.
+- Your game: Each reason under Why is on its own line.
+- Collections: Cards show the number of maps once.
+- Downloads: Dates look like the rest of Atlas (2026-11-27).
+
 ## 0.13.11 · Sign-in · 2026-12-10
 
 ### Changed

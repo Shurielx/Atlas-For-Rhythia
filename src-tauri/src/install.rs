@@ -168,6 +168,9 @@ impl Installer {
 }
 
 pub fn start(app: &AppHandle, ids: Vec<i64>, mode: Mode) -> Result<Plan, String> {
+    if ids.len() > quota::MAPS_PER_WINDOW as usize {
+        return Err("Too many maps at once.".into());
+    }
     let atlas = app.state::<Atlas>();
     let folder = mode.folder()?;
     let mut ids: Vec<i64> = ids.into_iter().filter(|n| *n > 0).collect();

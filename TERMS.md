@@ -1,6 +1,6 @@
-# Terms of use — Atlas for Rhythia
+# Terms of use. Atlas for Rhythia
 
-Version of November 22, 2026. The app shows this text under Terms; after changing it run `npm run terms`.
+Version of December 16, 2026. The app shows this text under Terms; after changing it run `npm run terms`.
 
 Atlas is a free app by Shuriel for managing your Rhythia maps, scores and collections. It is not made by the Rhythia team. Contact: [contact@shuriel.com](mailto:contact@shuriel.com).
 
@@ -22,4 +22,4 @@ Signing in is optional. Atlas never asks for or keeps your password.
 
 ## No warranty
 
-Atlas is an alpha: an early version with rough edges. It comes as it is. It can have bugs and wrong data, and features can change or stop. Shuriel is not liable for any damage or loss from using Atlas, such as lost data or actions Rhythia takes on your account, as far as the law allows.
+Atlas comes as it is. It can have bugs and wrong data, and features can change or stop. Shuriel is not liable for any damage or loss from using Atlas, such as lost data or actions Rhythia takes on your account, as far as the law allows.

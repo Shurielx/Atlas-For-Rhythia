@@ -3,6 +3,7 @@ mod atlas_link;
 mod backup;
 mod basic_kinds;
 mod bridge;
+mod bridge_keys;
 mod covers;
 mod files;
 mod foryou;
@@ -299,9 +300,6 @@ async fn catalog(state: State<'_, Atlas>, query: rhythia::CatalogQuery) -> Resul
 /// Downloads maps: to the game (default), as files or as a ZIP in a picked folder (install.rs).
 #[tauri::command]
 fn install_maps(app: AppHandle, ids: Vec<i64>, mode: Option<install::Mode>) -> Result<install::Plan, String> {
-    if ids.len() > quota::MAPS_PER_WINDOW as usize {
-        return Err("Too many maps at once.".into());
-    }
     install::start(&app, ids, mode.unwrap_or(install::Mode::Game))
 }
 
@@ -475,8 +473,19 @@ async fn uninstall_maps(app: AppHandle, ids: Vec<i64>) -> Result<game_write::Rem
     .await
 }
 
-/// "Download as a collection": the collection goes into the game by itself once Rhythia is closed
-/// (show_waiting), or `false` takes that back.
+/// The collection goes into the game by itself once Rhythia is closed (show_waiting), and the maps of `ids` the game
+/// lacks are installed first: Download as collection, In game, and maps added to a collection in the game.
+pub(crate) fn into_game(app: &AppHandle, id: u64, ids: Vec<i64>) -> Result<install::Plan, String> {
+    app.state::<Atlas>().mine.set_want_game(id, true)?;
+    install::start(app, ids, install::Mode::Game)
+}
+
+#[tauri::command]
+fn collection_into_game(app: AppHandle, id: u64, ids: Vec<i64>) -> Result<install::Plan, String> {
+    into_game(&app, id, ids)
+}
+
+/// Puts a collection in the game once Rhythia is closed (show_waiting), or `false` takes that back.
 #[tauri::command]
 fn collection_want_game(state: State<'_, Atlas>, id: u64, want: bool) -> Result<(), String> {
     state.mine.set_want_game(id, want)
@@ -492,7 +501,8 @@ async fn show_waiting(app: AppHandle) {
         tick.tick().await;
         ticks = ticks.wrapping_add(1);
         let atlas = app.state::<Atlas>();
-        let waiting: Vec<_> = atlas.mine.all().into_iter().filter(|c| c.want_game).collect();
+        // Not while maps go to the game: written now, the collection would leave them out.
+        let waiting: Vec<_> = if atlas.installer.busy() { Vec::new() } else { atlas.mine.all().into_iter().filter(|c| c.want_game).collect() };
         // A copy asked for is looked at every time, a timed one every 10 minutes.
         let copy_soon = atlas.backup.settings().pending || ticks % 30 == 1;
         if (waiting.is_empty() && !copy_soon) || blocking(game_write::game_running).await.unwrap_or(true) {
@@ -1114,6 +1124,7 @@ pub fn run() {
             collection_rename,
             collection_delete,
             collection_add,
+            collection_into_game,
             collection_remove,
             collection_to_game,
             collection_want_game,

@@ -2,18 +2,22 @@
 //! computer only (127.0.0.1, the first free port of `PORTS`).
 //!
 //! - Only browser extensions get in: the browser sets the `Origin` header and a web page cannot
-//!   fake it, so anything but `chrome-extension://` and `moz-extension://` is refused.
-//! - An extension is paired once: it shows a short code, Atlas asks the player (with the same
-//!   code) and gives the extension a random token. Later connections send the token and are let
-//!   in without asking. Pairings are kept in `bridge.json` and can be removed in Settings.
+//!   fake it, so anything but `chrome-extension://` and `moz-extension://` is refused. A program on
+//!   this computer can fake it, so that alone proves nothing.
+//! - An extension is paired once (`pair`): Atlas and the extension make a pairing key together, the
+//!   player allows it here and types the code Atlas shows in Reimagined. The key is never sent.
+//!   Pairings are kept in `bridge.json` and can be removed in Settings.
+//! - Later connections (`prove`): each side proves with a fresh number that it holds the key, and
+//!   every message after that is sealed with a key of that connection only (bridge_keys.rs). A
+//!   program in Atlas' place, or one passing messages on, learns nothing and can say nothing.
 //! - After pairing the extension can ask Atlas to install a map (the player clicked "Install in
 //!   Atlas" on rhythia.com; the daily limit applies as always) or to open a collection, which of
 //!   some maps are in the game, the Atlas collections and to add a map to one, and the player's
 //!   best pass of every map in the game (`scores`, for the player's own profile in Reimagined).
 //!   Requests other than install carry a number (`rid`) that the answer repeats.
 //!
-//! Nothing about the player's Rhythia account goes either way: no token, login or session. The
-//! scores go only to the paired extension on this computer.
+//! Nothing about the player's Rhythia account goes to the extension: no token, login or session.
+//! The scores go only to the paired extension on this computer.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -30,11 +34,13 @@ use tokio_tungstenite::tungstenite::http::StatusCode;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 
+use crate::bridge_keys::{self as keys, Sealer};
 use crate::{atlas_link::AtlasLink, install, now_secs, Atlas};
 
 /// Reimagined tries these in the same order.
 pub const PORTS: [u16; 3] = [47231, 47232, 47233];
-const MAX_MESSAGE: usize = 4096;
+/// Near your rank with 200 maps is the largest message from Reimagined (about 30 KB).
+const MAX_MESSAGE: usize = 64 * 1024;
 const MAX_CONNECTIONS: usize = 6;
 const HELLO_WITHIN: Duration = Duration::from_secs(5);
 const ANSWER_WITHIN: Duration = Duration::from_secs(120);
@@ -60,7 +66,8 @@ struct Paired {
     id: u64,
     browser: String,
     origin: String,
-    token: String,
+    /// The pairing key, in hex. Pairings from before had a `token` instead, which went over the connection.
+    key: String,
     created: u64,
     /// When it last connected or was last connected (updated when it disconnects).
     last_seen: u64,
@@ -114,9 +121,10 @@ pub struct PairRequest {
     browser: String,
 }
 
+/// A pairing on screen until it ends; `reply` is gone once the player answered.
 struct Pending {
     request: PairRequest,
-    reply: oneshot::Sender<bool>,
+    reply: Option<oneshot::Sender<bool>>,
 }
 
 /// A paired extension connected now: its pairing id, and how to close it when unpaired.
@@ -153,6 +161,8 @@ pub struct Bridge {
 #[derive(Deserialize, Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Near {
+    /// The map as Rhythia's scores name it: the hash of its file, or for older maps the name they had before
+    /// hashes, which the game keeps as `legacy_id`.
     pub hash: String,
     pub place: u32,
     pub of: u32,
@@ -166,8 +176,12 @@ pub struct Near {
 
 impl Near {
     fn checked(mut self) -> Option<Near> {
-        self.hash = self.hash.to_ascii_lowercase();
-        let ok = crate::library::is_hash(&self.hash) && (2..=100_000).contains(&self.of) && (1..=self.of).contains(&self.place);
+        let hashed = crate::library::is_hash(&self.hash);
+        if hashed {
+            self.hash = self.hash.to_ascii_lowercase();
+        }
+        let named = !hashed && (1..=200).contains(&self.hash.len()) && !self.hash.chars().any(char::is_control);
+        let ok = (hashed || named) && (2..=100_000).contains(&self.of) && (1..=self.of).contains(&self.place);
         self.level = self.level.filter(|l| matches!(l.as_str(), "below" | "at" | "above"));
         self.rp_mid = self.rp_mid.filter(|n| n.is_finite() && (0.0..=100_000.0).contains(n));
         self.acc_mid = self.acc_mid.filter(|n| n.is_finite() && (0.0..=100.0).contains(n));
@@ -178,14 +192,30 @@ impl Near {
 #[derive(Deserialize)]
 #[serde(tag = "t", rename_all = "lowercase", deny_unknown_fields)]
 enum FromExtension {
+    /// The first message: a fresh number to connect with a pairing (`nonce`), or the hash of the
+    /// extension's half of a new pairing key (`pair`).
     Hello {
         v: u32,
         browser: String,
         version: String,
         #[serde(default)]
-        token: Option<String>,
+        nonce: Option<String>,
         #[serde(default)]
-        code: Option<String>,
+        pair: Option<String>,
+    },
+    /// The extension's proof that it holds the pairing key, after Atlas proved it first.
+    Proof {
+        proof: String,
+    },
+    /// Pairing: the extension's half, sent once Atlas sent its own.
+    #[serde(rename = "pair-open")]
+    PairOpen {
+        key: String,
+    },
+    /// Pairing: the player typed Atlas' code in Reimagined, which proves it made the same key.
+    #[serde(rename = "pair-ok")]
+    PairOk {
+        proof: String,
     },
     Ping {},
     /// Disconnect in the Reimagined popup: Atlas drops this pairing too.
@@ -230,7 +260,8 @@ enum FromExtension {
         rid: u32,
         session: String,
     },
-    /// Adds a map to an Atlas collection: by its id, or by a name (made when there is none).
+    /// Adds a map to an Atlas collection: by its id, or by a name (made when there is none). `game`: the
+    /// player ticked In game, so the collection goes into the game too.
     Collect {
         rid: u32,
         #[serde(default)]
@@ -242,6 +273,8 @@ enum FromExtension {
         title: String,
         #[serde(default)]
         mapper: String,
+        #[serde(default)]
+        game: bool,
     },
 }
 
@@ -257,17 +290,6 @@ async fn session_from(app: &AppHandle, rid: u32, session: String) -> serde_json:
         }
         Err(e) => serde_json::json!({ "t": "error", "rid": rid, "text": e }),
     }
-}
-
-fn token() -> Result<String, String> {
-    let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
-}
-
-/// Equal tokens, compared in time that does not depend on where they differ.
-fn same(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 /// `chrome-extension://<32 letters>` or `moz-extension://<uuid>`.
@@ -293,14 +315,15 @@ fn version_text(s: &str) -> String {
     s.chars().filter(|c| c.is_ascii_digit() || *c == '.').take(16).collect()
 }
 
-fn code_ok(s: &str) -> bool {
-    s.len() == 4 && s.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-}
-
 impl Bridge {
     pub fn load(file: PathBuf) -> Self {
-        let mut paired = crate::store::load::<Vec<Paired>>(&file).unwrap_or_default();
-        paired.retain(|p| extension_origin(&p.origin) && p.token.len() == 64);
+        // A pairing from before the pairing key has no `key`, so such a list does not read: it is cleared on disk too,
+        // since its tokens went over the connection, and every browser pairs again.
+        let mut paired = crate::store::load::<Vec<Paired>>(&file).unwrap_or_else(|| {
+            let _ = crate::store::save(&file, &Vec::<Paired>::new());
+            Vec::new()
+        });
+        paired.retain(|p| extension_origin(&p.origin) && keys::is_hex64(&p.key));
         paired.truncate(MAX_PAIRED);
         Bridge {
             file,
@@ -352,10 +375,11 @@ impl Bridge {
         }
     }
 
-    /// The player's answer to the pairing request on screen.
+    /// The player's answer to the pairing request on screen. It stays on screen (with its code) until the extension
+    /// has the code too, or the pairing ends.
     pub fn answer(&self, yes: bool) {
-        if let Some(p) = self.pending.lock().unwrap().take() {
-            let _ = p.reply.send(yes);
+        if let Some(reply) = self.pending.lock().unwrap().as_mut().and_then(|p| p.reply.take()) {
+            let _ = reply.send(yes);
         }
     }
 
@@ -382,15 +406,21 @@ impl Bridge {
         }
     }
 
-    /// The pairing a token belongs to (from the same extension), marked as seen now with the version it says.
-    fn known(&self, token: &str, origin: &str, version: &str) -> Option<u64> {
+    /// The pairing of an extension (one per extension) and its key.
+    fn key_of(&self, origin: &str) -> Option<(u64, Vec<u8>)> {
+        let paired = self.paired.lock().unwrap();
+        let p = paired.iter().find(|p| p.origin == origin)?;
+        Some((p.id, keys::unhex(&p.key)?))
+    }
+
+    /// A pairing proved itself: seen now, with the version it says.
+    fn connected(&self, id: u64, version: &str) {
         let mut paired = self.paired.lock().unwrap();
-        let p = paired.iter_mut().find(|p| same(&p.token, token) && p.origin == origin)?;
-        p.last_seen = now_secs();
-        p.version = version_text(version);
-        let id = p.id;
-        self.save(&paired);
-        Some(id)
+        if let Some(p) = paired.iter_mut().find(|p| p.id == id) {
+            p.last_seen = now_secs();
+            p.version = version_text(version);
+            self.save(&paired);
+        }
     }
 
     /// A pairing's connection ended: it was last seen now.
@@ -492,8 +522,68 @@ pub async fn check(app: &AppHandle) -> Status {
     bridge.status()
 }
 
+type Socket = tokio_tungstenite::WebSocketStream<TcpStream>;
+
+/// A plain message, only before the proofs.
 fn send(text: serde_json::Value) -> Message {
     Message::text(text.to_string())
+}
+
+/// A message after the proofs: sealed with the connection's key.
+fn sealed(seal: &mut Sealer, value: serde_json::Value) -> Message {
+    Message::binary(seal.seal(value.to_string().as_bytes()))
+}
+
+/// The next plain message before the proofs, if it comes in time.
+async fn next_plain(ws: &mut Socket) -> Option<FromExtension> {
+    match tokio::time::timeout(HELLO_WITHIN, ws.next()).await {
+        Ok(Some(Ok(Message::Text(t)))) => serde_json::from_str(t.as_str()).ok(),
+        _ => None,
+    }
+}
+
+/// A first message that is not this Atlas' hello. Reimagined before 1.8.1 sends its pairing token in it: told the
+/// pairing is gone, it drops the token and stops sending it; asked to pair, it hears it needs an update.
+async fn older(app: &AppHandle, ws: &mut Socket, first: &str) {
+    let bridge = &app.state::<Atlas>().bridge;
+    let old = serde_json::from_str::<serde_json::Value>(first).ok().filter(|v| v["t"] == "hello" && v["v"] == 1);
+    let answer = match &old {
+        Some(v) if v.get("token").is_some() => serde_json::json!({ "t": "unpaired" }),
+        Some(_) => serde_json::json!({ "t": "denied", "text": "Update Reimagined to connect." }),
+        None => serde_json::json!({ "t": "error", "text": "Unknown message." }),
+    };
+    bridge.note(match &old {
+        Some(v) => format!("{}: an older Reimagined; update it, then connect again", browser_name(v["browser"].as_str().unwrap_or_default())),
+        None => "A browser connected but did not say who it is; closed".into(),
+    });
+    changed(app);
+    let _ = ws.send(send(answer)).await;
+}
+
+/// A paired extension connecting again. Neither side sends the pairing key: Atlas answers the extension's fresh
+/// number with its own and a proof made from both with the key, the extension checks it and proves the same back,
+/// and both make this connection's key from the two numbers. The pairing and that key, once the extension proved it.
+async fn prove(app: &AppHandle, ws: &mut Socket, origin: &str, browser: &str, version: &str, theirs: &str) -> Option<(u64, Sealer)> {
+    let bridge = &app.state::<Atlas>().bridge;
+    let Some((id, key)) = bridge.key_of(origin) else {
+        bridge.note(format!("{browser}: refused, its pairing is not in this Atlas (connect again in the popup)"));
+        changed(app);
+        let _ = ws.send(send(serde_json::json!({ "t": "unpaired" }))).await;
+        return None;
+    };
+    let mine = keys::random_hex().ok()?;
+    let both = format!("{theirs}:{mine}");
+    let challenge = serde_json::json!({ "t": "challenge", "nonce": mine, "proof": keys::mac_hex(&key, &format!("atlas:{both}")) });
+    ws.send(send(challenge)).await.ok()?;
+    let Some(FromExtension::Proof { proof }) = next_plain(ws).await else { return None };
+    if !keys::same(&proof, &keys::mac_hex(&key, &format!("reimagined:{both}"))) {
+        bridge.note(format!("{browser}: did not prove its pairing; closed"));
+        changed(app);
+        return None;
+    }
+    bridge.connected(id, version);
+    bridge.note(format!("{browser}: connected"));
+    Some((id, Sealer::new(&keys::mac(&key, &format!("key:{both}")))))
 }
 
 // The handshake callback's error type is tungstenite's own (an HTTP response).
@@ -518,39 +608,31 @@ async fn connection(app: &AppHandle, stream: TcpStream) {
     };
     let Some(origin) = origin else { return };
 
-    // The first message says who it is: a known token, or a code to pair with.
-    let hello = match tokio::time::timeout(HELLO_WITHIN, ws.next()).await {
-        Ok(Some(Ok(Message::Text(t)))) => serde_json::from_str::<FromExtension>(t.as_str()).ok(),
-        _ => None,
+    // The first message says who it is: a fresh number to connect with its pairing, or the start of a new one.
+    let first = match tokio::time::timeout(HELLO_WITHIN, ws.next()).await {
+        Ok(Some(Ok(Message::Text(t)))) => t.as_str().to_owned(),
+        _ => String::new(),
     };
-    let Some(FromExtension::Hello { v: 1, browser, version, token: tok, code }) = hello else {
-        app.state::<Atlas>().bridge.note("A browser connected but did not say who it is; closed".into());
-        changed(app);
-        let _ = ws.send(send(serde_json::json!({ "t": "error", "text": "Unknown message." }))).await;
+    let Ok(FromExtension::Hello { v: 2, browser, version, nonce, pair: promise }) = serde_json::from_str::<FromExtension>(&first) else {
+        older(app, &mut ws, &first).await;
         return;
     };
     let bridge = &app.state::<Atlas>().bridge;
     let browser = browser_name(&browser);
-    let paired_id = match (tok, code) {
-        (Some(tok), _) => match bridge.known(&tok, &origin, &version) {
-            Some(id) => {
-                bridge.note(format!("{browser}: connected"));
-                let _ = ws.send(send(serde_json::json!({ "t": "welcome", "atlas": env!("CARGO_PKG_VERSION") }))).await;
-                id
-            }
-            None => {
-                bridge.note(format!("{browser}: refused, its pairing is not in this Atlas (connect again in the popup)"));
-                changed(app);
-                let _ = ws.send(send(serde_json::json!({ "t": "unpaired" }))).await;
-                return;
-            }
+    let (paired_id, mut seal) = match (nonce, promise) {
+        (Some(nonce), None) if keys::is_hex64(&nonce) => match prove(app, &mut ws, &origin, &browser, &version, &nonce).await {
+            Some(proved) => proved,
+            None => return,
         },
-        (None, Some(code)) if code_ok(&code) => {
-            let Some(id) = pair(app, &mut ws, &origin, &browser, &version, code).await else { return };
-            id
+        (None, Some(promise)) if keys::is_hex64(&promise) => {
+            pair(app, &mut ws, &origin, &browser, &version, &promise).await;
+            return;
         }
         _ => return,
     };
+    if ws.send(sealed(&mut seal, serde_json::json!({ "t": "welcome", "atlas": env!("CARGO_PKG_VERSION") }))).await.is_err() {
+        return;
+    }
 
     let conn = bridge.next_conn.fetch_add(1, Ordering::SeqCst);
     let (close_tx, mut close_rx) = mpsc::unbounded_channel();
@@ -567,11 +649,11 @@ async fn connection(app: &AppHandle, stream: TcpStream) {
     loop {
         tokio::select! {
             _ = close_rx.recv() => {
-                let _ = ws.send(send(serde_json::json!({ "t": "unpaired" }))).await;
+                let _ = ws.send(sealed(&mut seal, serde_json::json!({ "t": "unpaired" }))).await;
                 break;
             }
             Some(out) = out_rx.recv() => {
-                if ws.send(send(out)).await.is_err() {
+                if ws.send(sealed(&mut seal, out)).await.is_err() {
                     break;
                 }
             }
@@ -591,8 +673,12 @@ async fn connection(app: &AppHandle, stream: TcpStream) {
             msg = ws.next() => {
                 let Some(Ok(msg)) = msg else { break };
                 let text = match msg {
-                    Message::Text(t) => t,
-                    Message::Close(_) => break,
+                    Message::Binary(b) => match seal.open(&b) {
+                        Some(text) => text,
+                        None => break,
+                    },
+                    // After the proofs only sealed messages are the extension's.
+                    Message::Text(_) | Message::Close(_) => break,
                     Message::Pong(_) => {
                         pong_due = None;
                         for wait in pong_waits.drain(..) {
@@ -602,7 +688,7 @@ async fn connection(app: &AppHandle, stream: TcpStream) {
                     }
                     _ => continue,
                 };
-                let reply = match serde_json::from_str::<FromExtension>(text.as_str()) {
+                let reply = match serde_json::from_slice::<FromExtension>(&text) {
                     Ok(FromExtension::Ping {}) => serde_json::json!({ "t": "pong" }),
                     Ok(FromExtension::SessionMissing {}) => {
                         let _ = app.emit("reimagined-no-session", ());
@@ -632,12 +718,12 @@ async fn connection(app: &AppHandle, stream: TcpStream) {
                     Ok(FromExtension::Session { rid, session }) if session.len() <= 2560 => session_from(app, rid, session).await,
                     Ok(FromExtension::Collections { rid }) => {
                         let list: Vec<_> = app.state::<Atlas>().mine.all().into_iter()
-                            .map(|c| serde_json::json!({ "id": c.id, "name": c.name, "maps": c.maps.len() }))
+                            .map(|c| serde_json::json!({ "id": c.id, "name": c.name, "maps": c.maps.len(), "game": c.game_id.is_some() || c.want_game }))
                             .collect();
                         serde_json::json!({ "t": "collections", "rid": rid, "list": list })
                     }
-                    Ok(FromExtension::Collect { rid, collection, name, id, title, mapper }) if (1..10_000_000_000).contains(&id) => {
-                        collect(app, rid, collection, name, id, title, mapper)
+                    Ok(FromExtension::Collect { rid, collection, name, id, title, mapper, game }) if (1..10_000_000_000).contains(&id) => {
+                        collect(app, rid, collection, name, crate::mine::Item { online_id: Some(id), hash: None, title, mapper }, game)
                     }
                     Ok(FromExtension::InstallList { rid, ids }) if !ids.is_empty() && ids.len() <= MAX_INSTALL_LIST => {
                         let mut ids: Vec<i64> = ids.into_iter().filter(|n| (1..10_000_000_000).contains(n)).collect();
@@ -665,7 +751,7 @@ async fn connection(app: &AppHandle, stream: TcpStream) {
                     }
                     _ => serde_json::json!({ "t": "error", "text": "Unknown message." }),
                 };
-                if ws.send(send(reply)).await.is_err() {
+                if ws.send(sealed(&mut seal, reply)).await.is_err() {
                     break;
                 }
             }
@@ -677,49 +763,75 @@ async fn connection(app: &AppHandle, stream: TcpStream) {
     changed(app);
 }
 
-async fn pair(
-    app: &AppHandle,
-    ws: &mut tokio_tungstenite::WebSocketStream<TcpStream>,
-    origin: &str,
-    browser: &str,
-    version: &str,
-    code: String,
-) -> Option<u64> {
+/// The popup's Connect. Neither side sends a pairing key: Atlas and the extension make one together (bridge_keys.rs
+/// Half). The extension's hello carries only the hash of its half and sends the half itself after Atlas sent its
+/// own, so a program in between cannot pick halves that give both sides the same code. Atlas shows the code made from
+/// both halves. The pairing is kept once the player allowed it here and typed the code in Reimagined, which then
+/// proves with the new key that it made the same one; the extension connects again right after (`prove`).
+async fn pair(app: &AppHandle, ws: &mut Socket, origin: &str, browser: &str, version: &str, promise: &str) {
     let bridge = &app.state::<Atlas>().bridge;
     let refuse = |text: &str| send(serde_json::json!({ "t": "denied", "text": text }));
     if now_secs() < bridge.quiet_until.load(Ordering::SeqCst) {
         let _ = ws.send(refuse("Atlas said no a moment ago. Try again in half a minute.")).await;
-        return None;
+        return;
     }
-    let (reply_tx, reply_rx) = oneshot::channel();
-    let request = PairRequest { code: code.clone(), browser: browser.to_string() };
-    if !bridge.ask(Pending { request, reply: reply_tx }) {
+    let Ok(half) = keys::Half::new() else { return };
+    if ws.send(send(serde_json::json!({ "t": "pair-key", "key": half.public() }))).await.is_err() {
+        return;
+    }
+    let Some(FromExtension::PairOpen { key }) = next_plain(ws).await else { return };
+    let Some(made) = half.join(&key, promise) else { return };
+    let (reply_tx, mut reply_rx) = oneshot::channel();
+    let request = PairRequest { code: made.code.clone(), browser: browser.to_string() };
+    if !bridge.ask(Pending { request: request.clone(), reply: Some(reply_tx) }) {
         let _ = ws.send(refuse("Atlas is already asking about another connection.")).await;
-        return None;
+        return;
     }
     let _ = ws.send(send(serde_json::json!({ "t": "pending" }))).await;
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.set_focus();
     }
-    let _ = app.emit("bridge-pair", PairRequest { code, browser: browser.to_string() });
+    let _ = app.emit("bridge-pair", request);
     changed(app);
 
-    // Waits for the player; a closed socket ends the wait too.
-    let yes = tokio::select! {
-        answer = tokio::time::timeout(ANSWER_WITHIN, reply_rx) => matches!(answer, Ok(Ok(true))),
-        _ = async { while let Some(Ok(_)) = ws.next().await {} } => false,
+    // Both, in either order: the player's yes here and the code typed in Reimagined. A closed socket, a proof that is
+    // not the new key's, or the time running out ends it.
+    let typed = keys::mac_hex(&made.key, "reimagined-paired");
+    let until = tokio::time::Instant::now() + ANSWER_WITHIN;
+    let (mut allowed, mut confirmed) = (false, false);
+    let yes = loop {
+        if allowed && confirmed {
+            break true;
+        }
+        tokio::select! {
+            answer = &mut reply_rx, if !allowed => {
+                if !matches!(answer, Ok(true)) {
+                    break false;
+                }
+                allowed = true;
+            }
+            msg = ws.next() => match msg {
+                Some(Ok(Message::Text(t))) => match serde_json::from_str::<FromExtension>(t.as_str()) {
+                    Ok(FromExtension::PairOk { proof }) if keys::same(&proof, &typed) => confirmed = true,
+                    Ok(FromExtension::Ping {}) => {}
+                    _ => break false,
+                },
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                _ => break false,
+            },
+            _ = tokio::time::sleep_until(until) => break false,
+        }
     };
     bridge.pending.lock().unwrap().take();
     changed(app);
     if !yes {
         bridge.quiet_until.store(now_secs() + QUIET_AFTER_NO_SECS, Ordering::SeqCst);
         let _ = ws.send(refuse("Atlas did not allow it.")).await;
-        return None;
+        return;
     }
-    let token = token().ok()?;
     let now = now_secs();
-    let id = {
+    {
         let mut paired = bridge.paired.lock().unwrap();
         // One pairing per extension: a new one replaces the old.
         paired.retain(|p| p.origin != origin);
@@ -727,13 +839,12 @@ async fn pair(
             paired.remove(0);
         }
         let id = paired.iter().map(|p| p.id).max().unwrap_or(0) + 1;
-        paired.push(Paired { id, browser: browser.to_string(), origin: origin.to_string(), token: token.clone(), created: now, last_seen: now, version: version_text(version) });
+        paired.push(Paired { id, browser: browser.to_string(), origin: origin.to_string(), key: keys::hex(&made.key), created: now, last_seen: now, version: version_text(version) });
         bridge.save(&paired);
-        id
-    };
+    }
     bridge.note(format!("{browser}: paired"));
-    ws.send(send(serde_json::json!({ "t": "welcome", "atlas": env!("CARGO_PKG_VERSION"), "token": token }))).await.ok()?;
-    Some(id)
+    changed(app);
+    let _ = ws.send(send(serde_json::json!({ "t": "paired", "proof": keys::mac_hex(&made.key, "atlas-paired") }))).await;
 }
 
 async fn scores(app: &AppHandle, rid: u32, name: String) -> serde_json::Value {
@@ -779,9 +890,9 @@ async fn have(rid: u32, ids: Vec<i64>) -> serde_json::Value {
     serde_json::json!({ "t": "have", "rid": rid, "ids": found })
 }
 
-fn collect(app: &AppHandle, rid: u32, collection: Option<u64>, name: Option<String>, id: i64, title: String, mapper: String) -> serde_json::Value {
+fn collect(app: &AppHandle, rid: u32, collection: Option<u64>, name: Option<String>, item: crate::mine::Item, game: bool) -> serde_json::Value {
     let mine = &app.state::<Atlas>().mine;
-    let item = crate::mine::Item { online_id: Some(id), hash: None, title, mapper };
+    let id = item.online_id;
     let done = match (collection, name) {
         (Some(c), _) => mine.add(c, vec![item]).map(|n| (c, n)),
         (None, Some(name)) => match mine.all().into_iter().find(|c| c.name.eq_ignore_ascii_case(name.trim())) {
@@ -792,9 +903,20 @@ fn collect(app: &AppHandle, rid: u32, collection: Option<u64>, name: Option<Stri
     };
     match done {
         Ok((c, added)) => {
+            // In game ticked, or a collection in the game already: lib.rs into_game.
+            let (mut installing, mut problem) = (false, None);
+            if game || mine.get(c).is_some_and(|c| c.game_id.is_some() || c.want_game) {
+                match crate::into_game(app, c, id.into_iter().collect()) {
+                    Ok(plan) => installing = plan.queued > 0,
+                    Err(e) => problem = Some(e),
+                }
+            }
             let _ = app.emit("collections-changed", ());
-            let name = mine.get(c).map(|c| c.name).unwrap_or_default();
-            serde_json::json!({ "t": "collected", "rid": rid, "collection": c, "name": name, "added": added > 0 })
+            let now = mine.get(c);
+            serde_json::json!({
+                "t": "collected", "rid": rid, "collection": c, "name": now.as_ref().map(|c| c.name.clone()).unwrap_or_default(),
+                "added": added > 0, "game": now.is_some_and(|c| c.want_game), "installing": installing, "problem": problem,
+            })
         }
         Err(e) => serde_json::json!({ "t": "error", "rid": rid, "text": e }),
     }
@@ -819,25 +941,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn origins_and_codes() {
+    fn origins_and_versions() {
         assert!(extension_origin("chrome-extension://nolildalkjlmlineopggepelhhlkmfhl"));
         assert!(extension_origin("moz-extension://3f1c2b4e-1111-4a2b-9c3d-0123456789ab"));
         assert!(!extension_origin("https://www.rhythia.com"));
         assert!(!extension_origin("chrome-extension://"));
         assert!(!extension_origin("chrome-extension://abc/../x"));
         assert!(!extension_origin("null"));
-        assert!(code_ok("AB12") && !code_ok("ab12") && !code_ok("ABCDE"));
         assert_eq!(version_text("1.6.0"), "1.6.0");
         assert_eq!(version_text("1.6.0<b>x</b>"), "1.6.0");
         assert_eq!(version_text(&"9".repeat(40)).len(), 16);
-        assert!(same("abc", "abc") && !same("abc", "abd") && !same("abc", "ab"));
-        assert_eq!(token().unwrap().len(), 64);
     }
 
     #[test]
     fn messages_are_strict() {
         let ok = |s: &str| serde_json::from_str::<FromExtension>(s).is_ok();
-        assert!(ok(r#"{"t":"hello","v":1,"browser":"chrome","version":"1.6.0","code":"AB12"}"#));
+        let n = "0".repeat(64);
+        assert!(ok(&format!(r#"{{"t":"hello","v":2,"browser":"chrome","version":"1.8.1","nonce":"{n}"}}"#)));
+        assert!(ok(&format!(r#"{{"t":"hello","v":2,"browser":"chrome","version":"1.8.1","pair":"{n}"}}"#)));
+        // Reimagined before 1.8.1 (older() answers it): its key or code is no field of the hello any more.
+        assert!(!ok(r#"{"t":"hello","v":1,"browser":"chrome","version":"1.8.0","code":"AB12"}"#));
+        assert!(!ok(&format!(r#"{{"t":"hello","v":1,"browser":"chrome","version":"1.8.0","token":"{n}"}}"#)));
+        assert!(ok(&format!(r#"{{"t":"proof","proof":"{n}"}}"#)) && !ok(&format!(r#"{{"t":"proof","proof":"{n}","token":"x"}}"#)));
+        assert!(ok(r#"{"t":"pair-open","key":"04ab"}"#) && ok(r#"{"t":"pair-ok","proof":"ab"}"#));
+        assert!(!ok(r#"{"t":"pair-ok","proof":"ab","code":"AB12"}"#), "the code itself never comes");
         assert!(ok(r#"{"t":"install","kind":"map","id":5}"#));
         assert!(!ok(r#"{"t":"install","kind":"map","id":5,"session":"x"}"#));
         assert!(!ok(r#"{"t":"other"}"#));
@@ -849,6 +976,7 @@ mod tests {
         assert!(ok(r#"{"t":"have","rid":2,"ids":[1,2]}"#));
         assert!(ok(r#"{"t":"install-list","rid":5,"ids":[1,2]}"#) && !ok(r#"{"t":"install-list","rid":5,"ids":[1],"to":"zip"}"#));
         assert!(ok(r#"{"t":"collect","rid":3,"name":"Mine","id":5,"title":"x"}"#));
+        assert!(ok(r#"{"t":"collect","rid":3,"name":"Mine","id":5,"game":true}"#));
         assert!(!ok(r#"{"t":"scores","rid":1,"name":"Me","token":"x"}"#));
         assert!(ok(r#"{"t":"session","rid":2,"session":"a.b.c"}"#));
         assert!(!ok(r#"{"t":"session","rid":2,"session":"a.b.c","refresh":"x"}"#), "the session alone, nothing else");
@@ -859,5 +987,22 @@ mod tests {
         let n = near(3, 20, "odd").unwrap();
         assert_eq!((n.hash.as_str(), n.level, n.rp_mid, n.acc_mid), (h.as_str(), None, None, Some(99.0)));
         assert!(near(21, 20, "at").is_none() && near(0, 20, "at").is_none() && near(1, 1, "at").is_none());
+        let named = |hash: &str| Near { hash: hash.into(), place: 3, of: 20, level: None, rp_mid: None, acc_mid: None }.checked().map(|n| n.hash);
+        assert_eq!(named("indis_-_Serenity_-_lionheart__cut_ver__").as_deref(), Some("indis_-_Serenity_-_lionheart__cut_ver__"), "an older map's name, as it is");
+        assert!(named("").is_none() && named(&"x".repeat(201)).is_none() && named("a\nb").is_none());
+    }
+
+    #[test]
+    fn pairings_with_a_token_are_dropped() {
+        let file = std::env::temp_dir().join(format!("atlas-bridge-test-{}.json", std::process::id()));
+        let origin = "chrome-extension://nolildalkjlmlineopggepelhhlkmfhl";
+        let old = format!(r#"[{{"id":1,"browser":"Chrome","origin":"{origin}","token":"{}","created":1,"lastSeen":2,"version":"1.8.0"}}]"#, "a".repeat(64));
+        std::fs::write(&file, old).unwrap();
+        assert!(Bridge::load(file.clone()).paired.lock().unwrap().is_empty());
+        assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), "[]", "the old tokens leave the disk too");
+        let kept = Paired { id: 1, browser: "Chrome".into(), origin: origin.into(), key: "b".repeat(64), created: 1, last_seen: 2, version: "1.8.1".into() };
+        Bridge::load(file.clone()).save(&[kept]);
+        assert_eq!(Bridge::load(file.clone()).key_of(origin).map(|(id, key)| (id, key.len())), Some((1, 32)));
+        let _ = std::fs::remove_file(&file);
     }
 }

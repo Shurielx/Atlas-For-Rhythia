@@ -100,7 +100,7 @@ fn guess_ok(g: &Guess, speeds: usize) -> bool {
                 && r[4..].iter().all(|p| (0..=100_000).contains(p))
         })
         && (-1..speeds as i64).contains(&g.bet)
-        && g.best.map_or(true, |b| b.is_finite() && (0.0..=100_000.0).contains(&b))
+        && g.best.is_none_or(|b| b.is_finite() && (0.0..=100_000.0).contains(&b))
 }
 
 enum Read {
@@ -126,7 +126,7 @@ fn read(a: Answer, asked: usize) -> Result<Read, String> {
 
 /// The kept answers read back from disk are used only when they look like ones Atlas wrote.
 fn sane(s: &Store) -> bool {
-    s.version == STORE_VERSION && speeds_ok(&s.speeds) && s.maps.len() <= KEPT_AT_MOST && s.maps.values().all(|(_, g)| g.as_ref().map_or(true, |g| guess_ok(g, s.speeds.len())))
+    s.version == STORE_VERSION && speeds_ok(&s.speeds) && s.maps.len() <= KEPT_AT_MOST && s.maps.values().all(|(_, g)| g.as_ref().is_none_or(|g| guess_ok(g, s.speeds.len())))
 }
 
 impl Kept {
@@ -139,7 +139,7 @@ impl Kept {
         let maps = clean(maps);
         let keys: Vec<String> = maps.iter().map(key_of).collect();
         let mut kept = self.store.lock().await;
-        if kept.as_ref().map_or(true, |s| s.player != player) {
+        if kept.as_ref().is_none_or(|s| s.player != player) {
             *kept = Some(crate::store::load::<Store>(file).filter(|s| s.player == player && sane(s)).unwrap_or(Store { version: STORE_VERSION, player, ..Default::default() }));
         }
         let store = kept.as_mut().unwrap();
@@ -147,7 +147,7 @@ impl Kept {
 
         let mut want: Vec<(String, Ask)> = Vec::new();
         for (k, m) in keys.iter().zip(&maps) {
-            if age(k, store).map_or(true, |a| a >= FRESH_SECS) && !want.iter().any(|(w, _)| w == k) {
+            if age(k, store).is_none_or(|a| a >= FRESH_SECS) && !want.iter().any(|(w, _)| w == k) {
                 want.push((k.clone(), *m));
             }
         }

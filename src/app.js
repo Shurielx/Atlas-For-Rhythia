@@ -140,11 +140,30 @@ const statusChip = s => chip(STATUS[s] || 'Local', s === 'APPROVED' ? 'RANKED' :
 const modName = m => String(m).replace(/^mod_/, '').split('_').map(w => w[0]?.toUpperCase() + w.slice(1)).join(' ');
 const plural = (n, one, many = one + 's') => `${num(n)} ${n === 1 ? one : many}`;
 
+// Less motion when Windows asks for it; the CSS does the same for its own animations.
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+// New content in a box that stays on the page (a tab, a version): a short fade.
+const swapIn = el => { if (!calm.matches) el.animate({ opacity: [0, 1] }, { duration: 220, easing: 'ease' }); };
+// A note in the corner goes with a short fade.
+function leave(el) {
+  if (calm.matches) { el.remove(); return; }
+  el.classList.add('leaving');
+  el.animate({ opacity: [1, 0], transform: ['none', 'translateY(8px)'] }, { duration: 180, easing: 'ease-in', fill: 'forwards' })
+    .finished.then(() => el.remove());
+}
+// Fills a box again; when it had something already, its bars show at once instead of filling in (.quiet).
+function refill(el, ...kids) {
+  el.classList.toggle('quiet', el.hasChildNodes());
+  fill(el, ...kids);
+}
+
 let toastTimer;
 // A short note in the corner, above everything (a popover: also over the map sheet and questions, which are
-// modal dialogs); a bad one stays longer.
+// modal dialogs), and above a note already in the corner; a bad one stays longer.
 function toast(text, bad) {
   const t = document.getElementById('toast');
+  const corner = document.querySelector('.corner:not(.update, .leaving)');
+  t.style.bottom = corner ? `calc(${corner.offsetHeight}px + 1.8rem)` : '';
   t.textContent = text;
   t.className = 'toast' + (bad ? ' bad' : '');
   try { t.hidePopover(); } catch { /* not shown */ }
@@ -371,7 +390,7 @@ function quotaBox() {
 function fillQuota(el) {
   if (!quota) { fill(el, loader()); return; }
   const reset = quota.resetsAt ? new Date(quota.resetsAt * 1000).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' }) : null;
-  fill(el,
+  refill(el,
     h('div', { class: 'quota-top' }, h('b', {}, `${num(quota.left)} of ${num(quota.limit)} maps left today`),
       h('span', { class: 'dim small' }, reset ? `Back to ${num(quota.limit)} on ${reset}` : 'Nothing downloaded in the last 24 hours')),
     h('i', { class: 'meter' + (quota.left === 0 ? ' full' : '') }, h('span', { style: `width:${(100 * quota.used / quota.limit).toFixed(1)}%` })));
@@ -434,6 +453,14 @@ async function install(ids, what, confirmed = false, opts = {}) {
   }
 }
 
+// The collection goes in the game once Rhythia is closed, the maps it lacks installed first (lib.rs into_game).
+// Returns the words for a toast.
+async function intoGame(id, ids) {
+  const plan = await invoke('collection_into_game', { id, ids });
+  await refreshQuota();
+  return plan.queued ? `Installing ${plural(plan.queued, 'map')}; the collection goes in the game when Rhythia closes.` : 'The collection goes in the game when Rhythia closes.';
+}
+
 // Removes maps from the game (Rhythia closed; game_write.rs uninstall). Scores and replays stay.
 async function uninstall(maps, after) {
   const local = m => (m.onlineId && lib?.byOnline.get(m.onlineId)?.id) ?? (m.hash && lib?.byHash.get(m.hash)?.id) ?? (lib?.maps.includes(m) ? m.id : null);
@@ -470,6 +497,9 @@ function installButton(m, small = true) {
 // Shift+click a run from the last one, Ctrl+click on a row ticks it instead of opening it, the header box the page.
 // perPage: maps on one page (0: all); page (the list's name) keeps its page while Atlas runs.
 const listPages = new Map(); // list name -> page shown
+// The maps each list on the open page showed last: the first rows of a page rise in, other rows (a filter, a sort,
+// another page) fade in, and the same rows drawn again (types or For you came) stay still. show() clears it for a new page.
+const listShown = new Map(); // list name -> keys of the maps shown
 function mapList({ mode, maps, cols, card, onOpen, perPage = 0, page: name, sort, onSort, titleSort, pick }) {
   const th = (label, key, cls = '') => {
     if (!key || !onSort) return h('th', { class: cls }, label);
@@ -486,9 +516,13 @@ function mapList({ mode, maps, cols, card, onOpen, perPage = 0, page: name, sort
     if (name) listPages.set(name, at);
     const from = perPage > 0 ? (at - 1) * perPage : 0;
     const part = perPage > 0 ? maps.slice(from, from + perPage) : maps;
+    const keys = mode + ':' + part.map(m => m.onlineId || m.hash || m.id).join();
+    const motion = !listShown.has(name) ? ' rise' : listShown.get(name) !== keys ? ' swap-in' : '';
+    listShown.set(name, keys);
+    const order = i => `--i:${Math.min(i, 15)}`;
     let body;
     if (mode === 'grid') {
-      body = h('div', { class: 'cards' }, part.map(m => h('article', { class: 'card', tabindex: 0,
+      body = h('div', { class: 'cards' + motion }, part.map((m, i) => h('article', { class: 'card', tabindex: 0, style: order(i),
         onclick: () => onOpen?.(m), onkeydown: e => { if (e.key === 'Enter') onOpen?.(m); } },
         h('div', { class: 'card-art' }, cover(m)),
         h('div', { class: 'card-body' },
@@ -533,9 +567,9 @@ function mapList({ mode, maps, cols, card, onOpen, perPage = 0, page: name, sort
         allBox.indeterminate = n > 0 && n < part.length;
       };
       const all = pick && h('th', { class: 'c-pick' }, allBox);
-      body = h('div', { class: 'tbl' + (withCover ? '' : ' compact') }, h('table', {},
+      body = h('div', { class: 'tbl' + (withCover ? '' : ' compact') + motion }, h('table', {},
         h('thead', {}, h('tr', {}, all, withCover && h('th', { class: 'c-art' }), th('Map', titleSort, 'c-map'), cols.map(c => th(c.label, c.sort, c.cls)))),
-        h('tbody', {}, part.map((m, i) => rows[i] = h('tr', { tabindex: 0, class: pick?.has(m) ? 'picked' : '',
+        h('tbody', {}, part.map((m, i) => rows[i] = h('tr', { tabindex: 0, class: pick?.has(m) ? 'picked' : '', style: order(i),
           onmousedown: e => { if (pick && e.shiftKey) e.preventDefault(); },
           onclick: e => {
             if (pick && (e.ctrlKey || e.metaKey)) { tick(i, !pick.has(m), false); return; }
@@ -756,7 +790,7 @@ function closeSheet() {
   if (!sheet.open || sheet.classList.contains('closing')) return;
   sheet.classList.add('closing');
   const done = () => { if (sheet.classList.contains('closing')) { sheet.classList.remove('closing'); sheet.close(); } };
-  if (matchMedia('(prefers-reduced-motion: reduce)').matches) { done(); return; }
+  if (calm.matches) { done(); return; }
   sheet.addEventListener('animationend', function end(e) {
     if (e.target !== sheet) return;
     sheet.removeEventListener('animationend', end);
@@ -866,7 +900,7 @@ function nearPart(m) {
   return box;
 }
 function nearLine(m) {
-  const x = m.hash && near.get(m.hash);
+  const x = near.get(m.hash) || near.get(m.legacyId);
   if (!x) return null;
   const mid = [x.rpMid != null && `${num(Math.round(x.rpMid))} RP`, x.accMid != null && `${x.accMid.toFixed(2)}%`].filter(Boolean).join(', ');
   return h('p', { class: 'near small', title: 'From Reimagined' },
@@ -888,6 +922,8 @@ function songPlayer(m) {
   const time = h('span', { class: 'dim small n' }, '0:00');
   const vol = h('input', { class: 'vol', type: 'range', min: 0, max: 100, value: Math.round(prefs.volume * 100), 'aria-label': 'Volume', title: 'Volume' });
   const mine = () => song.src === src;
+  // How far a slider is, for its filled track (--p in the CSS).
+  const filled = r => r.style.setProperty('--p', `${(100 * (r.value - r.min)) / (r.max - r.min)}%`);
   const paint = () => {
     const on = mine() && !song.paused;
     fill(play, icon(on ? 'pause' : 'play'));
@@ -896,6 +932,7 @@ function songPlayer(m) {
       bar.value = Math.round((1000 * song.currentTime) / song.duration);
       time.textContent = `${clock(song.currentTime * 1000)} / ${clock(song.duration * 1000)}`;
     }
+    filled(bar);
   };
   song.onplay = song.onpause = song.ontimeupdate = song.onloadedmetadata = paint;
   song.onerror = () => { if (mine()) { toast('This song could not be played.', true); paint(); } };
@@ -916,9 +953,10 @@ function songPlayer(m) {
     }
     if (song.paused) song.play().catch(() => {}); else song.pause();
   });
-  bar.addEventListener('input', () => { if (mine() && song.duration) song.currentTime = (bar.value / 1000) * song.duration; });
-  vol.addEventListener('input', () => { prefs.volume = vol.value / 100; song.volume = prefs.volume; });
+  bar.addEventListener('input', () => { if (mine() && song.duration) song.currentTime = (bar.value / 1000) * song.duration; filled(bar); });
+  vol.addEventListener('input', () => { prefs.volume = vol.value / 100; song.volume = prefs.volume; filled(vol); });
   vol.addEventListener('change', savePrefs);
+  filled(vol);
   paint();
   return h('div', { class: 'player' }, play, bar, time, vol);
 }
@@ -1005,7 +1043,9 @@ async function addToCollection(items) {
   const box = h('div');
   const where = h('select', { class: 'field', 'aria-label': 'Collection' });
   const name = h('input', { class: 'field', maxlength: 80, placeholder: 'Name of the new collection' });
-  const named = () => { name.hidden = place !== 'atlas' || where.value !== 'new'; };
+  const game = h('input', { type: 'checkbox' });
+  const gameBox = h('label', { class: 'check' }, game, 'In game');
+  const named = () => { name.hidden = gameBox.hidden = place !== 'atlas' || where.value !== 'new'; };
   where.addEventListener('change', named);
   where.addEventListener('input', named);
   const choose = list => {
@@ -1017,7 +1057,7 @@ async function addToCollection(items) {
     if (place === 'atlas') {
       choose([h('option', { value: 'new' }, 'New collection'),
         ...mine.map(c => h('option', { value: `a${c.id}` }, c.name + (c.gameId ? ' · in game' : '')))]);
-      fill(box, where, name);
+      fill(box, where, name, gameBox);
       return;
     }
     named();
@@ -1036,19 +1076,19 @@ async function addToCollection(items) {
   if (place === 'rhythia' && !value) { toast(rhythiaState().ok ? 'Make a collection on Rhythia first (Collections → My Rhythia).' : 'Sign in to Rhythia first.', true); return; }
   prefs.lastCollection = value;
   savePrefs();
+  const ids = items.map(i => i.onlineId).filter(Boolean);
   try {
     if (value === 'new') {
       const n = name.value.trim();
       if (!n) { toast('Give the collection a name.', true); return; }
-      await invoke('collection_create', { name: n, maps: items });
-      toast(`Made “${n}”.`);
+      const c = await invoke('collection_create', { name: n, maps: items });
+      toast(`Made “${c.name}”.` + (game.checked ? ' ' + await intoGame(c.id, ids) : ''));
     } else if (value.startsWith('a')) {
       const found = mine.find(c => `a${c.id}` === value);
       const n = await invoke('collection_add', { id: found.id, maps: items });
-      toast((n ? `Added ${plural(n, 'map')} to “${found.name}”.` : `Already in “${found.name}”.`) + (n && found.gameId ? ' The game gets it when Rhythia is closed.' : ''));
+      toast((n ? `Added ${plural(n, 'map')} to “${found.name}”.` : `Already in “${found.name}”.`) + (n && (found.gameId || found.wantGame) ? ' ' + await intoGame(found.id, ids) : ''));
     } else {
       const found = online.find(c => `r${c.id}` === value);
-      const ids = items.map(i => i.onlineId).filter(Boolean);
       if (!ids.length) { toast('These maps are not on Rhythia.', true); return; }
       if (!await rhythiaReady()) return;
       const r = await onRhythia(found.id, found.title, ids, true);
@@ -1527,7 +1567,7 @@ async function viewPlayers(root) {
     count.textContent = plural(p.total, 'player');
     const world = !!playersQ.country;
     const change = c => (!c ? none() : h('span', { class: c > 0 ? 'pass' : 'fail' }, c > 0 ? `+${num(c)}` : `−${num(-c)}`));
-    fill(out, p.players.length ? h('div', { class: 'tbl' }, h('table', { class: 'players' },
+    fill(out, p.players.length ? h('div', { class: 'tbl rise' }, h('table', { class: 'players' },
       h('thead', {}, h('tr', {}, ['#', 'Player', world && 'In the world', 'RP', 'Plays', 'Lately'].filter(Boolean).map((x, i) => h('th', { class: i === 1 ? '' : 'n' }, x)))),
       h('tbody', {}, p.players.map((x, i) => h('tr', { class: rank && x.id === rank.id ? 'best click' : 'click', style: `--i:${Math.min(i, 15)}`, title: 'Open on rhythia.com',
         onclick: () => invoke('open_on_rhythia', { kind: 'player', id: x.id }).catch(e => toast(String(e), true)) },
@@ -1565,7 +1605,7 @@ async function viewCollections(root) {
   root.append(head('Collections'));
   const out = h('div');
   root.append(h('div', { class: 'bar' },
-    seg([['atlas', 'Atlas'], ['mine', 'My Rhythia'], ['rhythia', 'Rhythia'], ['game', 'In game']], collectionsTab, v => { collectionsTab = v; draw(); }, 'Where')), out);
+    seg([['atlas', 'Atlas'], ['mine', 'My Rhythia'], ['rhythia', 'Rhythia'], ['game', 'In game']], collectionsTab, v => { collectionsTab = v; draw(); swapIn(out); }, 'Where')), out);
   const pick = (source, id) => { openCollection = { source, id }; show('collections'); };
   // Create with an empty name: says so (like Atlas and Rhythia would) and puts the cursor in the field.
   const noName = form => { toast('Give the collection a name.', true); form.elements.name.focus(); };
@@ -1575,7 +1615,7 @@ async function viewCollections(root) {
   const known = (list, source, toMaps, chipsOf) => {
     const cards = list.map(c => {
       const maps = toMaps(c);
-      const card = collCard({ title: c.name || 'Untitled', sub: plural(maps.length, 'map'), count: maps.length, chips: chipsOf?.(c), onOpen: () => pick(source, c.id) });
+      const card = collCard({ title: c.name || 'Untitled', count: maps.length, chips: chipsOf?.(c), onOpen: () => pick(source, c.id) });
       card.fill(maps);
       return card.el;
     });
@@ -1589,8 +1629,13 @@ async function viewCollections(root) {
       e.preventDefault();
       const name = e.target.elements.name.value.trim();
       if (!name) { noName(e.target); return; }
-      try { const c = await invoke('collection_create', { name, maps: [] }); pick('atlas', c.id); } catch (err) { toast(String(err), true); }
-    } }, h('input', { class: 'field grow', name: 'name', placeholder: 'New collection name', maxlength: 80 }), h('button', { class: 'btn', type: 'submit' }, 'Create'),
+      try {
+        const c = await invoke('collection_create', { name, maps: [] });
+        if (e.target.elements.game.checked) toast(`Made “${c.name}”. ` + await intoGame(c.id, []));
+        pick('atlas', c.id);
+      } catch (err) { toast(String(err), true); }
+    } }, h('input', { class: 'field grow', name: 'name', placeholder: 'New collection name', maxlength: 80 }),
+      h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'game' }), 'In game'), h('button', { class: 'btn', type: 'submit' }, 'Create'),
       tools(viewSwitch('collections', draw)));
     fill(out, add, mine.length
       ? known(mine, 'atlas', c => c.maps.map(fromItem),
@@ -1733,6 +1778,7 @@ async function cachedKinds(maps) {
 // Grid, list or compact, as chosen for collections.
 function collGrid(cards) {
   const mode = prefs.view.collections || 'grid';
+  cards.forEach((c, i) => c.style.setProperty('--i', Math.min(i, 15)));
   return h('div', { class: 'ccards ' + mode }, cards);
 }
 
@@ -1959,9 +2005,7 @@ async function collectionDetail(root, which) {
     if (!ok) return;
     try {
       const c = existing || await invoke('collection_create', { name: title, maps: maps.map(itemOf) });
-      await invoke('collection_want_game', { id: c.id, want: true });
-      if (n) await install(missing.map(m => m.onlineId), `“${title}”`, true, { to: 'game' });
-      toast(n ? `Downloading. “${c.name}” goes in the game when Rhythia closes.` : `“${c.name}” goes in the game when Rhythia closes.`);
+      toast(await intoGame(c.id, missing.map(m => m.onlineId)));
     } catch (e) { toast(String(e), true); }
   }
 
@@ -2009,7 +2053,7 @@ async function collectionDetail(root, which) {
     h('div', { class: 'card-line' }, h('span', {}, '★ ', stars(m.stars)), h('span', {}, m.plays ? `${plural(m.passes || 0, 'play')} · ${plural(m.plays, 'try', 'tries')}` : 'Not played')),
     h('div', { class: 'card-act' }, installButton(m), (atlas || own) && removeButton(m)));
   function draw() {
-    fill(bdBox, breakdown(maps));
+    refill(bdBox, breakdown(maps));
     const shown = sort.key ? sortMaps([...maps], sort) : maps;
     fill(listBox, mapList({ mode: prefs.view.collection, maps: shown, cols, card, onOpen: openMap,
       perPage: which.source === 'rhythia' ? prefs.perPageRhythia : prefs.perPage, page: `collection-${which.source}-${which.id}`,
@@ -2034,9 +2078,10 @@ const STATE_TEXT = { waiting: 'Waiting', sent: 'Sent, waiting for the game', don
 // The same for files and ZIPs.
 const FILE_STATE_TEXT = { waiting: 'Waiting', sent: 'Downloading', done: 'Saved', failed: 'Not saved', cancelled: 'Cancelled' };
 const stateText = it => (it.to ? FILE_STATE_TEXT : STATE_TEXT)[it.state];
+// Today's as a time, older ones as YYYY-MM-DD (sv-SE writes it so), like dates elsewhere in Atlas.
 const ago = at => {
   const d = new Date(at * 1000);
-  return d.toDateString() === new Date().toDateString() ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString();
+  return d.toDateString() === new Date().toDateString() ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString('sv-SE');
 };
 const itemRow = (it, pick) => h('li', { class: 'dl ' + it.state },
   pick && h('input', { type: 'checkbox', 'aria-label': 'Pick', disabled: it.state !== 'done', checked: pick.has(it.id), onchange: e => pick.set(it, e.target.checked) }),
@@ -2122,7 +2167,7 @@ async function viewSettings(root) {
   const box = h('div', { class: 'sets' });
   root.append(head('Settings'),
     h('div', { class: 'bar' }, seg([['look', 'Look'], ['game', 'Game'], ['account', 'Account'], ['data', 'Data'], ['about', 'About'], ['changelog', 'Changelog']],
-      settingsTab, v => { settingsTab = v; draw(); }, 'Settings')),
+      settingsTab, v => { settingsTab = v; draw(); swapIn(box); }, 'Settings')),
     box);
   const set = (label, ...right) => h('div', { class: 'set' }, h('span', {}, label), h('span', { class: 'set-r' }, ...right));
 
@@ -2205,7 +2250,7 @@ async function viewSettings(root) {
       check.disabled = false;
     }, 'mini');
     return [
-      set('Version', h('span', { class: 'mono small' }, `v${info.version} ${STAGE}`)),
+      set('Version', h('span', { class: 'mono small' }, `v${info.version}`)),
       set('License', h('span', { class: 'small' }, '© 2026 Shuriel · free software under GPL-3.0, with no warranty')),
       set('Updates', state, check),
       set('Limits', h('span', { class: 'small' }, `${num(info.mapsPerDay)} maps a day, ${info.rhythiaPerSecond} requests a second to Rhythia`)),
@@ -2325,7 +2370,6 @@ function backupPanel() {
   return box;
 }
 
-// Once: the game has over 1 GB of maps and replays and no copy yet (can be turned off).
 // A newer Atlas from GitHub (updates.rs): offered in the corner; Update downloads it, checks its signature
 // and installs it, then Atlas starts again.
 function offerUpdate(found) {
@@ -2335,15 +2379,16 @@ function offerUpdate(found) {
     found.notes && h('span', { class: 'small dim clamp3' }, found.notes),
     h('div', { class: 'btns' },
       button('Update', async () => {
-        note.remove();
+        leave(note);
         toast('Downloading the update. Atlas will restart.');
         try { await invoke('update_install'); } catch (e) { toast(String(e), true); }
       }),
-      button('Later', () => note.remove(), 'btn ghost')));
+      button('Later', () => leave(note), 'btn ghost')));
   document.body.append(note);
 }
 listen('update-found', e => offerUpdate(e.payload));
 
+// Once: the game has over 1 GB of maps and replays and no copy yet (can be turned off).
 async function offerFirstCopy() {
   let info;
   try { info = await invoke('backup_status'); } catch { return; }
@@ -2358,14 +2403,14 @@ async function offerFirstCopy() {
     h('span', { class: 'small dim' }, `Maps and replays: ${gb(total)}.`),
     h('div', { class: 'btns' },
       button('Back up', async () => {
-        note.remove();
+        leave(note);
         try {
           const made = await invoke('backup_now');
           toast(made ? 'Copy made.' : 'Made when you close Rhythia.');
         } catch (e) { toast(String(e), true); }
       }),
       button('Not now', async () => {
-        note.remove();
+        leave(note);
         await invoke('backup_set', { settings: { ...s, nudge: false } }).catch(() => {});
         toast('Copies: Settings → Data.');
       }, 'btn ghost')));
@@ -2379,13 +2424,10 @@ listen('backup-done', e => {
 
 // ---------- Terms ----------
 
-// Shown after the version number while Atlas is an early release.
-const STAGE = 'alpha';
-
 // TERMS_TEXT start (made by npm run terms from TERMS.md, PRIVACY.md and CHANGELOG.md; do not edit here)
-const TERMS_VERSION = "November 22, 2026";
-const TERMS_TEXT = [ [ "h1", "Terms of use" ], [ "p", "Atlas is a free app by Shuriel for managing your Rhythia maps, scores and collections. It is not made by the Rhythia team. Contact: contact@shuriel.com." ], [ "h2", "Using Atlas" ], [ "p", "Your account follows Rhythia's rules. Atlas never touches the game program or your login file. It changes the game's files only when you ask, with the game closed." ], [ "p", "What you download, delete or change with Atlas is up to you. Keep your own backups." ], [ "h2", "Limits" ], [ "p", "Atlas downloads at most 3000 maps a day and sends at most 10 requests a second to Rhythia. Song previews of maps you don't have are limited to 300 a day." ], [ "p", "Atlas is open source (GPL-3.0). If you run a changed copy, for example one without these limits, it is at your own risk and you get no help; Rhythia or Shuriel's server can block your account or address. Shuriel's server and the Atlas name and logo are only for the official Atlas." ], [ "h2", "Signing in" ], [ "p", "Signing in is optional. Atlas never asks for or keeps your password." ], [ "h2", "No warranty" ], [ "p", "Atlas is an alpha: an early version with rough edges. It comes as it is. It can have bugs and wrong data, and features can change or stop. Shuriel is not liable for any damage or loss from using Atlas, such as lost data or actions Rhythia takes on your account, as far as the law allows." ], [ "h1", "Privacy" ], [ "p", "Atlas has no ads, no tracking and no accounts of its own. Nothing about you is sold or shared. Questions: contact@shuriel.com." ], [ "h2", "On your computer" ], [ "p", "Your library, collections, copies and settings stay on your computer. If you sign in to Rhythia, the sign-in is kept in the Windows password store." ], [ "h2", "What goes out" ], [ "ul", [ "**Rhythia:** maps, collections and your sign-in, as on the website.", "**Shuriel's server:** once a day, a random key and the version of the map types list. For Played near your rank, Near your rank and Your types, your public Rhythia player number; it answers with totals of players ranked near you, never their names. For At which speed and For you, the same number and the Rhythia number, stars and notes of the maps on screen; it answers from your public Rhythia top scores. It sees your IP address to keep its limits and block misuse; its logs keep only part of it.", "**GitHub:** once an hour, whether a new version is out." ] ], [ "p", "Reimagined and Atlas talk only on your computer." ], [ "h2", "Removing it" ], [ "p", "In Settings → Data, press Uninstall Atlas and leave **Also delete my Atlas data** ticked: Atlas, its data and your Rhythia sign-in are removed. From Windows Settings → Apps, tick **Delete the application data** for the same." ] ];
-const CHANGELOG = [ { "version": "0.13.11", "title": "Sign-in", "date": "2026-12-10", "sections": [ { "cat": "changed", "items": [ { "title": "Account", "body": "Less text in Settings → Account." } ] }, { "cat": "fixed", "items": [ { "title": "Sign-in", "body": "Signing in to Rhythia with a login and password now works." }, { "title": "Sign in again", "body": "No longer opens an empty window that closes by itself." } ] } ] }, { "version": "0.13.10", "title": "Changelog", "date": "2026-11-27", "sections": [ { "cat": "added", "items": [ { "title": "Changelog", "body": "Settings has a Changelog with every version since the first public one." } ] }, { "cat": "changed", "items": [ { "title": "Names", "body": "\"Save to Rhythia\" is now \"Copy to rhythia.com\", and \"Show in game\" is now \"Copy to game\"." }, { "title": "Picking maps", "body": "The box at the top of a list ticks the whole page at once." }, { "title": "Rhythia collections", "body": "Adding maps or removing them names the collection while it works." }, { "title": "Types", "body": "The type legend under collections lines up, and Quantum has its own mark." } ] }, { "cat": "fixed", "items": [ { "title": "Create", "body": "Create with no name now tells you to give the collection one." } ] } ] }, { "version": "0.13.9", "title": "Sign-in window", "date": "2026-11-26", "sections": [ { "cat": "fixed", "items": [ { "title": "Sign-in window", "body": "The Rhythia sign-in window no longer stays empty for some players." }, { "title": "Still empty", "body": "Atlas loads it again, and Settings → Account offers Sign in with Reimagined." } ] } ] }, { "version": "0.13.8", "title": "Try at", "date": "2026-11-23", "sections": [ { "cat": "changed", "items": [ { "title": "Try at", "body": "Counts all your tries of a map in the game, not only your passes, so it suggests speeds you are likely to pass." } ] } ] }, { "version": "0.13.7", "title": "RP gain", "date": "2026-11-23", "sections": [ { "cat": "changed", "items": [ { "title": "Worth another go", "body": "Gain shows how much your Rhythia RP would grow, not the map's RP." } ] }, { "cat": "fixed", "items": [ { "title": "Worth another go", "body": "The table fits smaller windows." } ] } ] }, { "version": "0.13.6", "title": "Map types", "date": "2026-11-23", "sections": [ { "cat": "added", "items": [ { "title": "Type filter", "body": "Catalog → All maps and Library can show only one type: Jump, Stream, Tech, Varied or Quantum." }, { "title": "Worth another go", "body": "Can be sorted, and has a Gain column." } ] } ] }, { "version": "0.13.5", "title": "First public alpha", "date": "2026-11-23", "sections": [ { "cat": "added", "items": [ { "title": "Atlas", "body": "The first public alpha." }, { "title": "Uninstall", "body": "Settings → Data can uninstall Atlas, with or without your Atlas data." } ] }, { "cat": "changed", "items": [ { "title": "Account", "body": "Settings → Account shows plainly whether you are signed in to Rhythia and whether Reimagined is connected." } ] } ] } ];
+const TERMS_VERSION = "December 16, 2026";
+const TERMS_TEXT = [ [ "h1", "Terms of use" ], [ "p", "Atlas is a free app by Shuriel for managing your Rhythia maps, scores and collections. It is not made by the Rhythia team. Contact: contact@shuriel.com." ], [ "h2", "Using Atlas" ], [ "p", "Your account follows Rhythia's rules. Atlas never touches the game program or your login file. It changes the game's files only when you ask, with the game closed." ], [ "p", "What you download, delete or change with Atlas is up to you. Keep your own backups." ], [ "h2", "Limits" ], [ "p", "Atlas downloads at most 3000 maps a day and sends at most 10 requests a second to Rhythia. Song previews of maps you don't have are limited to 300 a day." ], [ "p", "Atlas is open source (GPL-3.0). If you run a changed copy, for example one without these limits, it is at your own risk and you get no help; Rhythia or Shuriel's server can block your account or address. Shuriel's server and the Atlas name and logo are only for the official Atlas." ], [ "h2", "Signing in" ], [ "p", "Signing in is optional. Atlas never asks for or keeps your password." ], [ "h2", "No warranty" ], [ "p", "Atlas comes as it is. It can have bugs and wrong data, and features can change or stop. Shuriel is not liable for any damage or loss from using Atlas, such as lost data or actions Rhythia takes on your account, as far as the law allows." ], [ "h1", "Privacy" ], [ "p", "Atlas has no ads, no tracking and no accounts of its own. Nothing about you is sold or shared. Questions: contact@shuriel.com." ], [ "h2", "On your computer" ], [ "p", "Your library, collections, copies and settings stay on your computer. If you sign in to Rhythia, the sign-in is kept in the Windows password store." ], [ "h2", "What goes out" ], [ "ul", [ "**Rhythia:** maps, collections and your sign-in, as on the website.", "**Shuriel's server:** once a day, a random key and the version of the map types list. For Played near your rank, Near your rank and Your types, your public Rhythia player number; it answers with totals of players ranked near you, never their names. For At which speed and For you, the same number and the Rhythia number, stars and notes of the maps on screen; it answers from your public Rhythia top scores. It sees your IP address to keep its limits and block misuse; its logs keep only part of it.", "**GitHub:** once an hour, whether a new version is out." ] ], [ "p", "Reimagined and Atlas talk only on your computer." ], [ "h2", "Removing it" ], [ "p", "In Settings → Data, press Uninstall Atlas and leave **Also delete my Atlas data** ticked: Atlas, its data and your Rhythia sign-in are removed. From Windows Settings → Apps, tick **Delete the application data** for the same." ] ];
+const CHANGELOG = [ { "version": "1.0.0", "title": "Out of alpha", "date": "2026-12-16", "sections": [ { "cat": "added", "items": [ { "title": "Reimagined", "body": "In game on a map page puts the new Atlas collection in the game, and installs the map if you don't have it." }, { "title": "Collections", "body": "In game next to Create puts the new collection in the game, and maps added to a collection in the game are installed if you don't have them." } ] }, { "cat": "changed", "items": [ { "title": "Reimagined", "body": "Connecting asks you to type the code Atlas shows in Reimagined. Connect again once after updating; Reimagined needs version 1.8.1 or newer." }, { "title": "Look", "body": "Pages, tabs, questions and notes come in and go out smoothly, and Your game has clearer sections." }, { "title": "Settings", "body": "Choices line up in one column." }, { "title": "Terms", "body": "Atlas is no longer called an alpha. Atlas asks you to accept the Terms once more." } ] }, { "cat": "fixed", "items": [ { "title": "Near your rank", "body": "Your places from Reimagined now reach Atlas, older maps included, instead of dropping the link." }, { "title": "Download as collection", "body": "Maps still downloading are no longer left out of the collection in the game." }, { "title": "Library", "body": "The map table fits the window, Last played included." }, { "title": "Your game", "body": "Each reason under Why is on its own line." }, { "title": "Collections", "body": "Cards show the number of maps once." }, { "title": "Downloads", "body": "Dates look like the rest of Atlas (2026-11-27)." } ] } ] }, { "version": "0.13.11", "title": "Sign-in", "date": "2026-12-10", "sections": [ { "cat": "changed", "items": [ { "title": "Account", "body": "Less text in Settings → Account." } ] }, { "cat": "fixed", "items": [ { "title": "Sign-in", "body": "Signing in to Rhythia with a login and password now works." }, { "title": "Sign in again", "body": "No longer opens an empty window that closes by itself." } ] } ] }, { "version": "0.13.10", "title": "Changelog", "date": "2026-11-27", "sections": [ { "cat": "added", "items": [ { "title": "Changelog", "body": "Settings has a Changelog with every version since the first public one." } ] }, { "cat": "changed", "items": [ { "title": "Names", "body": "\"Save to Rhythia\" is now \"Copy to rhythia.com\", and \"Show in game\" is now \"Copy to game\"." }, { "title": "Picking maps", "body": "The box at the top of a list ticks the whole page at once." }, { "title": "Rhythia collections", "body": "Adding maps or removing them names the collection while it works." }, { "title": "Types", "body": "The type legend under collections lines up, and Quantum has its own mark." } ] }, { "cat": "fixed", "items": [ { "title": "Create", "body": "Create with no name now tells you to give the collection one." } ] } ] }, { "version": "0.13.9", "title": "Sign-in window", "date": "2026-11-26", "sections": [ { "cat": "fixed", "items": [ { "title": "Sign-in window", "body": "The Rhythia sign-in window no longer stays empty for some players." }, { "title": "Still empty", "body": "Atlas loads it again, and Settings → Account offers Sign in with Reimagined." } ] } ] }, { "version": "0.13.8", "title": "Try at", "date": "2026-11-23", "sections": [ { "cat": "changed", "items": [ { "title": "Try at", "body": "Counts all your tries of a map in the game, not only your passes, so it suggests speeds you are likely to pass." } ] } ] }, { "version": "0.13.7", "title": "RP gain", "date": "2026-11-23", "sections": [ { "cat": "changed", "items": [ { "title": "Worth another go", "body": "Gain shows how much your Rhythia RP would grow, not the map's RP." } ] }, { "cat": "fixed", "items": [ { "title": "Worth another go", "body": "The table fits smaller windows." } ] } ] }, { "version": "0.13.6", "title": "Map types", "date": "2026-11-23", "sections": [ { "cat": "added", "items": [ { "title": "Type filter", "body": "Catalog → All maps and Library can show only one type: Jump, Stream, Tech, Varied or Quantum." }, { "title": "Worth another go", "body": "Can be sorted, and has a Gain column." } ] } ] }, { "version": "0.13.5", "title": "First public alpha", "date": "2026-11-23", "sections": [ { "cat": "added", "items": [ { "title": "Atlas", "body": "The first public alpha." }, { "title": "Uninstall", "body": "Settings → Data can uninstall Atlas, with or without your Atlas data." } ] }, { "cat": "changed", "items": [ { "title": "Account", "body": "Settings → Account shows plainly whether you are signed in to Rhythia and whether Reimagined is connected." } ] } ] } ];
 // TERMS_TEXT end
 
 // Terms and privacy: the text of TERMS.md and PRIVACY.md (tools/terms.mjs). **bold** shows as bold.
@@ -2407,7 +2449,7 @@ function changelogView() {
   const day = (d, month) => (d ? new Date(`${d}T12:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month, year: 'numeric', timeZone: 'UTC' }) : 'Not out yet');
   const name = v => (v.version === 'Next' ? 'Next version' : v.version);
   const step = (i, dir) => (CHANGELOG[i]
-    ? h('button', { type: 'button', class: 'cl-step ' + dir, onclick: () => showVersion(i) },
+    ? h('button', { type: 'button', class: 'cl-step ' + dir, onclick: () => pick(i) },
       h('small', {}, dir === 'older' ? 'Older' : 'Newer'), h('b', {}, `${name(CHANGELOG[i])} · ${CHANGELOG[i].title}`))
     : h('span'));
   function showVersion(i) {
@@ -2423,8 +2465,9 @@ function changelogView() {
         h('ul', {}, s.items.map(it => h('li', {}, h('b', {}, it.title), h('span', {}, it.body)))))),
       h('footer', {}, step(i + 1, 'older'), step(i - 1, 'newer'))));
   }
+  const pick = i => { showVersion(i); swapIn(body); };
   fill(nav, h('span', { class: 'cl-gt' }, 'Versions'), CHANGELOG.map((v, i) =>
-    h('button', { type: 'button', class: 'cl-v', onclick: () => showVersion(i) }, h('b', {}, name(v)), h('small', {}, `${v.title} · ${day(v.date, 'short')}`))));
+    h('button', { type: 'button', class: 'cl-v', onclick: () => pick(i) }, h('b', {}, name(v)), h('small', {}, `${v.title} · ${day(v.date, 'short')}`))));
   showVersion(Math.min(changelogAt, CHANGELOG.length - 1));
   return h('div', { class: 'cl' }, nav, body);
 }
@@ -2436,7 +2479,7 @@ function viewTerms(root) {
 // At the first start, and when the Terms change: accept them or close Atlas.
 async function termsGate() {
   if (await invoke('terms_accepted').catch(() => null) === TERMS_VERSION) return;
-  const gate = h('dialog', { class: 'gate', oncancel: e => e.preventDefault() },
+  const gate = h('dialog', { class: 'gate', tabindex: -1, oncancel: e => e.preventDefault() },
     h('h2', {}, 'Welcome to Atlas'),
     h('p', { class: 'dim' }, 'Please read and accept these first.'),
     h('div', { class: 'gate-text' }, termsText()),
@@ -2445,6 +2488,7 @@ async function termsGate() {
       button('Close Atlas', () => win.close(), 'btn ghost')));
   document.body.append(gate);
   gate.showModal();
+  gate.focus();
   gate.querySelector('.gate-text').scrollTop = 0;
 }
 
@@ -2463,7 +2507,7 @@ function bridgeState(b = bridge) {
   const on = list.find(p => p.connected);
   if (!b.port) return { key: 'port', short: 'Error', title: 'Atlas can’t accept connections', tone: 'bad' };
   if (on) return { key: 'on', short: 'Connected', title: `Connected to ${on.browser}`, tone: 'ok', browser: on.browser };
-  if (b.asking) return { key: 'asking', short: 'Pairing', title: `${b.asking.browser} wants to connect` };
+  if (b.asking) return { key: 'asking', short: 'Pairing', title: `${b.asking.browser} wants to connect`, code: b.asking.code };
   if (list.length) return { key: 'waiting', short: 'Not connected', title: 'Not connected right now' };
   return { key: 'none', short: 'Not set up', title: 'Not set up' };
 }
@@ -2500,7 +2544,7 @@ async function askPairing(req) {
   if (!req || pairing) return;
   pairing = true;
   const yes = await ask(`Connect Reimagined in ${req.browser}?`,
-    `Allow only if you just clicked Connect in Reimagined and it shows the code ${req.code}.`, 'Connect');
+    `Only if you just clicked Connect in Reimagined: type ${req.code} there, then press Connect here.`, 'Connect');
   pairing = false;
   await invoke('bridge_answer', { yes });
 }
@@ -2622,7 +2666,7 @@ function bridgePanel() {
     refreshButton.disabled = checking;
     const text = {
       port: 'Close other programs or restart the computer.',
-      asking: 'Compare the code with the one in Reimagined.',
+      asking: `Type the code ${st.code} in Reimagined.`,
       none: 'In Reimagined: Features → Extras → Atlas → Connect.',
     }[st.key];
     const state = stateBox(st.title, st.tone, text, st.key !== 'none' && st.key !== 'start' && refreshButton);
@@ -2770,7 +2814,7 @@ function typeCompare(days, group) {
     bestRate && `you pass ${KIND_NAME[bestRate.k]} most often (${Math.round(100 * bestRate.rate)}%)`,
   ].filter(Boolean);
   return h('div', {},
-    says.length ? h('p', { class: 'dim' }, says.join(' · ').replace(/^./, c => c.toUpperCase()) + '.') : null,
+    says.length ? h('p', { class: 'dim says' }, says.join(' · ').replace(/^./, c => c.toUpperCase()) + '.') : null,
     h('div', { class: 'tbl' }, h('table', {},
       h('thead', {}, h('tr', {}, ['Type', 'Your passes', 'Near your rank', 'You vs them', 'Passed'].map((x, i) => h('th', { class: i ? 'n' : '' }, x)))),
       h('tbody', {}, rows.map(r => h('tr', {},
@@ -2874,7 +2918,7 @@ async function viewGame(root) {
     { label: 'Misses', sort: 'bestMisses', cls: 'n', cell: m => (m.bestMisses == null ? none() : num(m.bestMisses)) },
     { label: 'Try at', cls: 'n', cell: m => betText(m.check) },
     { label: 'Gain', sort: 'gain', cls: 'n', cell: m => (m.gain == null ? none() : `+${m.gain < 10 ? m.gain.toFixed(1) : num(Math.round(m.gain))}`) },
-    { label: 'Why', sort: 'why', cls: 'why', cell: m => m.why.map(w => WHY[w]).join(' · ') },
+    { label: 'Why', sort: 'why', cls: 'why', cell: m => m.why.map(w => h('span', {}, WHY[w])) },
   ];
   const GAME_SORTS = [['why', 'Most reasons'], ['gain', 'RP gain'], ['stars', 'Stars'], ['bestRp', 'Best RP'], ['bestAccuracy', 'Accuracy'],
     ['bestMisses', 'Misses'], ['lastPlayed', 'Last played'], ['title', 'Title']];
@@ -2894,7 +2938,7 @@ async function viewGame(root) {
         : empty('Nothing here', 'No maps for this reason.'));
   }
   const typesBox = h('div');
-  const drawTypes = () => fill(typesBox, typeMonths(pic.days));
+  const drawTypes = () => refill(typesBox, typeMonths(pic.days));
   const compareBox = h('div');
   const drawCompare = () => fill(compareBox, typeCompare(pic.days, nearGroup));
 
@@ -2923,12 +2967,18 @@ async function viewGame(root) {
 
 const VIEWS = { library: viewLibrary, game: viewGame, catalog: viewCatalog, collections: viewCollections, downloads: viewDownloads, settings: viewSettings, terms: viewTerms };
 
+let shownView = null;
 async function show(name) {
   if (!VIEWS[name]) name = 'library';
   for (const a of document.querySelectorAll('.menu a')) {
     if (a.dataset.view === name) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   }
-  const root = h('div', { class: 'view-in' });
+  // A new page comes in with its title line; the same page drawn again (a tab, a refresh) only fades.
+  const page = name === 'collections' && openCollection ? `${name}:${openCollection.source}:${openCollection.id}` : name;
+  const same = page === shownView;
+  if (!same) listShown.clear();
+  shownView = page;
+  const root = h('div', { class: same ? 'view-swap' : 'view-in' });
   fill(view, root);
   view.scrollTop = 0;
   onJob = null;
@@ -2977,7 +3027,7 @@ function downloadCorner(j) {
     dlCorner.bar = loader();
     document.body.append(dlCorner);
   }
-  const close = () => { dlCorner?.remove(); dlCorner = null; };
+  const close = () => { if (dlCorner) leave(dlCorner); dlCorner = null; };
   if (!j.done) {
     dlCorner.bar.set(finished, total);
     fill(dlCorner, h('b', {}, `Downloading ${num(finished)} of ${num(total)}`), dlCorner.bar,
@@ -3040,7 +3090,7 @@ listen('game-changed', async e => {
 });
 invoke('bridge_status').then(s => { drawBridge(s); askPairing(s.asking); });
 
-invoke('app_info').then(i => (document.getElementById('version').textContent = `v${i.version} ${STAGE}`));
+invoke('app_info').then(i => (document.getElementById('version').textContent = `v${i.version}`));
 refreshQuota();
 
 // Start: the box in index.html (#splash) stays until the first page is drawn (at least a moment, so

@@ -1,4 +1,4 @@
-# Privacy — Atlas for Rhythia
+# Privacy. Atlas for Rhythia
 
 Version of November 23, 2026. The app shows this text under Terms; after changing it run `npm run terms`.
 
